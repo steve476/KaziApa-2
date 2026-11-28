@@ -16,6 +16,19 @@ function getLoginToken() {
   } catch(e) {}
   return null;
 }
+// AI helper (listing writer + smart search). Talks to /api/ai-assist with the login token; never throws.
+async function callAI(mode, payload) {
+  const tok = getLoginToken();
+  if (!tok) return { ok:false, error:"Please log in again to use the AI helper." };
+  try {
+    const res = await fetch("/api/ai-assist", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify({ token:tok, mode, ...payload }) });
+    const j = await res.json().catch(()=>null);
+    if (res.ok && j && j.ok) return j;
+    return { ok:false, code:j && j.code, error:(j && j.error) || "The AI helper is busy. Try again." };
+  } catch(e) { return { ok:false, error:"No connection. Try again." }; }
+}
+// Keeps only safe characters so a keyword can be used inside a database filter
+function cleanKeyword(k) { return String(k||"").toLowerCase().replace(/[^a-z0-9' -]/g," ").replace(/\s+/g," ").trim().slice(0,24); }
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
   global: {
     fetch: (url, opts = {}) => {
@@ -1370,6 +1383,14 @@ export default function KaziApa() {
   const [postLocating,setPostLocating] = useState(false);
   const [postPhotos,setPostPhotos] = useState([]);
   const [postBoost,setPostBoost]   = useState(false);
+  // AI helper
+  const [aiBusy,setAiBusy]       = useState(false);
+  const [aiDraft,setAiDraft]     = useState(null);
+  const [aiSearchBusy,setAiSearchBusy] = useState(false);
+  const [aiTerms,setAiTerms]     = useState(null);
+  const [aiMaxPrice,setAiMaxPrice] = useState(null);
+  const [aiLabel,setAiLabel]     = useState("");
+  const aiWasOn = useRef(false);
   const [posting,setPosting]       = useState(false);
 
   function showToast(msg,type="success") { setToast({ msg,type }); setTimeout(()=>setToast(null),2800); }
@@ -1500,6 +1521,13 @@ export default function KaziApa() {
     checkBanned();
   },[authStep,town,catFilter]);
 
+  // Reload the Browse list when a smart search is applied or cleared
+  useEffect(()=>{
+    if(authStep!=="app" || !aiWasOn.current) return;
+    if(!aiTerms) aiWasOn.current = false;
+    loadListings();
+  },[aiTerms]);
+
   async function deleteMyAccount() {
     if(!await askConfirm("Delete your KaziApa account? Your profile, listings, statuses, chats and photos will be permanently removed. This cannot be undone.", { okLabel:"Continue" })) return;
     const word = await askPrompt("Type DELETE to confirm", { okLabel:"Delete my account" });
@@ -1624,10 +1652,16 @@ export default function KaziApa() {
     if(catFilter) q = q.eq("category",catFilter);
     else q = q.not("category","in","(kazi,fundi,usafiri)");
     if(search) q = q.or(`title.ilike.%${search}%,town.ilike.%${search}%`);
-    const { data, error } = await q.limit(50);
+    if(aiTerms && aiTerms.length) {
+      const ors = aiTerms.map(cleanKeyword).filter(Boolean).flatMap(k=>[`title.ilike.%${k}%`,`description.ilike.%${k}%`]).join(",");
+      if(ors) q = q.or(ors);
+    }
+    const { data:rawRows, error } = await q.limit(aiTerms ? 100 : 50);
     if(error) throw error;
+    let data = rawRows;
+    if(aiTerms && aiMaxPrice) data = (rawRows||[]).filter(l=>{ const pn = listingPriceNumber(l); return !(pn>0) || pn<=aiMaxPrice; });
     setListings(data||[]);
-    if(data && town==="All" && !catFilter && !search) {
+    if(data && town==="All" && !catFilter && !search && !aiTerms) {
       try { localStorage.setItem("kaziapa_listings_cache", JSON.stringify(data.slice(0,20))); } catch(e) {}
     }
     setLoading(false);
@@ -1636,6 +1670,7 @@ export default function KaziApa() {
   // Detects the user's current GPS position and sorts listings by real distance.
   // Falls back to matching the reverse-geocoded town name if too few listings have coordinates yet.
   function findNearMe() {
+    if(aiTerms) aiClear();
     if(!navigator.geolocation) { showToast("Location isn't available on this device","error"); return; }
     setLocatingMe(true);
     navigator.geolocation.getCurrentPosition(async(pos)=>{
@@ -1880,6 +1915,40 @@ export default function KaziApa() {
     setRequests(data||[]);
   }
 
+  // ✨ AI: write title + description from a few typed words and/or the first photo
+  async function aiWriteListing() {
+    if(aiBusy) return;
+    const text = `${postTitle} ${postDesc}`.trim();
+    if(text.length<2 && postPhotos.length===0) { showToast("Type a few words (like “jeans size 34 used”) or add a photo first","error"); return; }
+    setAiBusy(true); setAiDraft(null);
+    const j = await callAI("listing", { text, category:postCat, photo:postPhotos[0]||null });
+    setAiBusy(false);
+    if(!j.ok) { showToast(j.error,"error"); return; }
+    if(!j.title && !j.description) { showToast(j.need || "Add a few more words and try again","error"); return; }
+    setAiDraft({ title:j.title||"", description:j.description||"" });
+  }
+
+  // ✨ AI: understand a search written in English, Kiswahili or Sheng
+  async function aiSmartSearch() {
+    if(aiSearchBusy) return;
+    const text = search.trim();
+    if(text.length<3) { showToast("Type what you want first, like “viatu size 40 chini ya 1500”","error"); return; }
+    setAiSearchBusy(true);
+    const j = await callAI("search", { text });
+    setAiSearchBusy(false);
+    if(!j.ok) { showToast(j.error,"error"); return; }
+    const kws = (j.keywords||[]).map(cleanKeyword).filter(Boolean);
+    if(!kws.length) { showToast("Couldn't understand that. Try other words.","error"); return; }
+    aiWasOn.current = true;
+    setNearMeActive(false);
+    setAiLabel(text); setSearch("");
+    if(j.category) setCatFilter(j.category);
+    if(j.town) setTown(j.town);
+    setAiMaxPrice(j.max_price||null);
+    setAiTerms(kws);
+  }
+  function aiClear() { setAiTerms(null); setAiMaxPrice(null); setAiLabel(""); }
+
   async function postListing() {
     if(!postTitle||!postPrice||!postTown) { showToast("Fill in title, price and town first","error"); return; }
     setPosting(true);
@@ -1905,7 +1974,7 @@ export default function KaziApa() {
     if(error) { showToast("Error posting. Try again.","error"); }
     else {
       showToast("Listing posted and live immediately! 🎉");
-      setPostTitle(""); setPostPrice(""); setPostDesc(""); setPostTown(""); setPostPhotos([]); setPostBoost(false); setPostLat(null); setPostLng(null);
+      setPostTitle(""); setPostPrice(""); setPostDesc(""); setAiDraft(null); setPostTown(""); setPostPhotos([]); setPostBoost(false); setPostLat(null); setPostLng(null);
       setPostMarketId(null); setPostMarketName("");
       await loadListings();
       if (postBoost && newListing) {
@@ -2547,10 +2616,17 @@ export default function KaziApa() {
               <div style={{ display:"flex",gap:8,marginBottom:8 }}>
                 <div style={{ flex:1,background:T.card,borderRadius:11,padding:"9px 12px",display:"flex",alignItems:"center",gap:6,border:`1px solid ${T.border}` }}>
                   <span>🔍</span>
-                  <input value={search} onChange={e=>{ setSearch(e.target.value); setNearMeActive(false); setTimeout(loadListings,500); }} placeholder={tr(lang,"Search item or town...")}
+                  <input value={search} onChange={e=>{ setSearch(e.target.value); setNearMeActive(false); if(aiTerms) aiClear(); setTimeout(loadListings,500); }} placeholder={tr(lang,"Search item or town...")}
                     style={{ border:"none",outline:"none",flex:1,fontSize:13,background:"transparent",color:T.text }} />
+                  {search.trim().length>=3 && <span onClick={aiSmartSearch} style={{ background:T.primarySoft,color:T.primary,borderRadius:14,padding:"4px 10px",fontSize:11,fontWeight:800,cursor:aiSearchBusy?"default":"pointer",whiteSpace:"nowrap",opacity:aiSearchBusy?0.6:1 }}>{aiSearchBusy?"...":"✨ Smart"}</span>}
                 </div>
               </div>
+              {aiTerms && (
+                <div style={{ display:"flex",alignItems:"center",gap:8,background:T.primarySoft,borderRadius:11,padding:"8px 12px",marginBottom:10,fontSize:12,color:T.text }}>
+                  <div style={{ flex:1,lineHeight:1.4 }}>✨ <b>{aiLabel}</b><br /><span style={{ color:T.textMuted }}>Looking for: {aiTerms.join(", ")}{aiMaxPrice?` · up to Ksh ${aiMaxPrice.toLocaleString()}`:""}</span></div>
+                  <span onClick={aiClear} style={{ color:T.primary,fontWeight:800,cursor:"pointer",whiteSpace:"nowrap" }}>✕ Clear</span>
+                </div>
+              )}
               <div style={{ display:"flex",gap:8,marginBottom:12 }}>
                 <input value={town==="All"?"":town} onChange={e=>{ setTown(e.target.value||"All"); setNearMeActive(false); setTimeout(loadListings,500); }} placeholder={tr(lang,"Town...")}
                   style={{ flex:1,padding:"9px 10px",borderRadius:11,border:`1px solid ${T.border}`,fontSize:12,color:T.text,background:T.card }} />
@@ -2571,8 +2647,8 @@ export default function KaziApa() {
                 : filtered.length===0
                   ? (listingsErr
                       ? <StateMessage tone="error" icon="📡" title="Couldn't load listings" text="Check your connection and try again." actionLabel="Retry" onAction={loadListings} />
-                      : (search || catFilter || town!=="All" || nearMeActive)
-                        ? <StateMessage icon="🔍" title="No results found" text="Try a different word, town or category." actionLabel="Clear filters" onAction={()=>{ setSearch(""); setCatFilter(null); setTown("All"); setNearMeActive(false); }} />
+                      : (search || catFilter || town!=="All" || nearMeActive || aiTerms)
+                        ? <StateMessage icon="🔍" title="No results found" text="Try a different word, town or category." actionLabel="Clear filters" onAction={()=>{ setSearch(""); setCatFilter(null); setTown("All"); setNearMeActive(false); aiClear(); }} />
                         : <StateMessage icon="🔍" title={tr(lang,"Nothing here yet.")} actionLabel={tr(lang,"Make a Request")} onAction={()=>setBrowseTab("concierge")} />)
                   : filtered.map(l=><ListingCard key={l.id} listing={l} onClick={()=>{ setActiveListing(l); nav("listing","browse"); }} />)
               }
@@ -2935,6 +3011,23 @@ export default function KaziApa() {
             <Field label={tr(lang,"Title")} value={postTitle} onChange={setPostTitle} placeholder="e.g. Levi's Jeans Waist 34 Grade A" />
             <Field label={tr(lang,"Price (Ksh)")} value={postPrice} onChange={setPostPrice} placeholder="e.g. 850 or 12000-20000" />
             <Field label={tr(lang,"Description")} value={postDesc} onChange={setPostDesc} placeholder="Describe clearly — condition, size, colour, defects if any..." rows={4} />
+            <div style={{ marginTop:-6,marginBottom:14 }}>
+              <div onClick={aiWriteListing} style={{ display:"inline-flex",alignItems:"center",gap:6,padding:"8px 14px",borderRadius:20,background:T.primarySoft,color:T.primary,fontSize:12,fontWeight:800,cursor:aiBusy?"default":"pointer",opacity:aiBusy?0.6:1 }}>
+                ✨ {aiBusy ? "Writing..." : "Help me write this"}
+              </div>
+              <div style={{ fontSize:11,color:T.textMuted,marginTop:5,lineHeight:1.4 }}>Type a few words (like “jeans size 34 used”) and/or add a photo. You can change the words before you post. Set your own price.</div>
+              {aiDraft && (
+                <div style={{ marginTop:10,background:T.card,border:`1px solid ${T.primary}`,borderRadius:12,padding:12 }}>
+                  <div style={{ fontSize:11,fontWeight:800,color:T.primary,marginBottom:6 }}>✨ Suggested words</div>
+                  {aiDraft.title && <div style={{ fontSize:14,fontWeight:800,color:T.text }}>{aiDraft.title}</div>}
+                  {aiDraft.description && <div style={{ fontSize:13,color:T.textMid,marginTop:4,lineHeight:1.5 }}>{aiDraft.description}</div>}
+                  <div style={{ display:"flex",gap:8,marginTop:10 }}>
+                    <div onClick={()=>{ if(aiDraft.title) setPostTitle(aiDraft.title); if(aiDraft.description) setPostDesc(aiDraft.description); setAiDraft(null); }} style={{ flex:1,textAlign:"center",padding:"9px 0",borderRadius:10,background:T.primary,color:"#fff",fontSize:13,fontWeight:800,cursor:"pointer" }}>Use this</div>
+                    <div onClick={()=>setAiDraft(null)} style={{ padding:"9px 16px",borderRadius:10,border:`1px solid ${T.border}`,color:T.textMuted,fontSize:13,fontWeight:700,cursor:"pointer" }}>Close</div>
+                  </div>
+                </div>
+              )}
+            </div>
             <div style={{ marginBottom:14 }}>
               <label style={{ fontSize:12,fontWeight:700,color:T.text,display:"block",marginBottom:7 }}>{tr(lang,"Category")}</label>
               <select value={postCat} onChange={e=>setPostCat(e.target.value)} style={{ width:"100%",padding:"11px 13px",borderRadius:11,border:`1px solid ${T.border}`,fontSize:14,color:T.text,background:T.card }}>
@@ -8015,6 +8108,27 @@ function KioskDirectoryScreen({ onBack }) {
   const [type, setType] = useState("");
   const [rows, setRows] = useState(null);
   const [err, setErr] = useState(false);
+  const [aiBusyP, setAiBusyP] = useState(false);
+  const [aiNote, setAiNote] = useState("");
+  async function smartFind() {
+    if(aiBusyP) return;
+    const text = q.trim();
+    if(text.length<3) { setAiNote("Type what you need first, like “mtu wa kunyoa Kasarani”."); return; }
+    setAiBusyP(true); setAiNote("");
+    const j = await callAI("pro", { text });
+    if(!j.ok) { setAiBusyP(false); setAiNote(j.error); return; }
+    const kws = (j.keywords||[]).map(cleanKeyword).filter(Boolean).slice(0,3);
+    const types = j.type ? [j.type, ""] : [""];
+    for(const ty of types) {
+      for(const k of kws) {
+        const { data, error } = await sb.rpc("kiosk_directory", { p_q:k, p_type:ty||null, p_limit:40 });
+        if(!error && Array.isArray(data) && data.length) {
+          setAiBusyP(false); setAiNote(`✨ Showing results for “${k}”`); setType(ty); setQ(k); return;
+        }
+      }
+    }
+    setAiBusyP(false); setAiNote(kws.length ? "Nothing found yet for that. Try different words." : "Couldn't understand that. Try other words.");
+  }
   useEffect(()=>{
     let alive = true;
     const t = setTimeout(async ()=>{
@@ -8031,6 +8145,10 @@ function KioskDirectoryScreen({ onBack }) {
       <BackHeader title="🔎 Find a Pro" onBack={onBack} />
       <div style={{ padding:16 }}>
         <input value={q} onChange={e=>setQ(e.target.value)} placeholder="Search: laundry, fundi, mtumba, Kasarani..." style={{ width:"100%",padding:"12px 14px",borderRadius:12,border:`1px solid ${T.border}`,fontSize:14,boxSizing:"border-box",background:T.card,color:T.text,outline:"none" }} />
+        <div style={{ display:"flex",alignItems:"center",gap:10,marginTop:8,flexWrap:"wrap" }}>
+          {q.trim().length>=3 && <div onClick={smartFind} style={{ background:T.primarySoft,color:T.primary,borderRadius:16,padding:"6px 12px",fontSize:12,fontWeight:800,cursor:aiBusyP?"default":"pointer",opacity:aiBusyP?0.6:1 }}>{aiBusyP?"Understanding...":"✨ Smart search"}</div>}
+          {aiNote && <div style={{ fontSize:12,color:T.textMuted }}>{aiNote}</div>}
+        </div>
         <div style={{ display:"flex",gap:8,overflowX:"auto",padding:"12px 0" }}>
           {chips.map(([k,l])=>(
             <div key={k||"all"} onClick={()=>setType(k)} style={{ padding:"7px 14px",borderRadius:20,fontSize:12,fontWeight:700,whiteSpace:"nowrap",cursor:"pointer",background:type===k?T.primary:T.card,color:type===k?"#fff":T.text,border:`1px solid ${type===k?T.primary:T.border}` }}>{l}</div>
