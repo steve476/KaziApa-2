@@ -8152,6 +8152,7 @@ function poolDaysLeft(d) {
 }
 function poolErr(error) {
   const m = String((error&&error.message)||"");
+  if(/pool_wants/.test(m)) return "You already asked for this bale.";
   if((error&&error.code)==="23505" || /one_per_pool|duplicate key/i.test(m)) return "You already joined this pool.";
   if(/row-level security|permission denied/i.test(m)) return "You are not allowed to do that.";
   return (m.replace(/^.*?ERROR:\s*/,"").slice(0,160)) || "Something went wrong. Try again.";
@@ -8269,7 +8270,7 @@ function PoolJoinSheet({ pool, cat, mineRow, phone, name, onClose, onDone, showT
       <div style={{ height:14 }} />
       <PoolMoneyNote />
       {joined ? (
-        <div style={{ textAlign:"center",padding:"10px 0",fontSize:14,fontWeight:700,color:T.success }}>✓ You already joined. Open “My pools” to follow it.</div>
+        <div style={{ textAlign:"center",padding:"10px 0",fontSize:14,fontWeight:700,color:T.success }}>✓ You already joined. Open “My orders” to follow it.</div>
       ) : pool.status!=="open" ? (
         <div style={{ textAlign:"center",padding:"10px 0",fontSize:14,color:T.textMuted }}>This pool is closed to new members.</div>
       ) : (
@@ -8394,9 +8395,9 @@ function PoolPayFields({ f, set }) {
   );
 }
 
-function PoolNewSheet({ cats, startCat, defaultName, phone, onClose, onDone, showToast }) {
+function PoolNewSheet({ cats, startCat, startTitle, defaultName, phone, onClose, onDone, showToast }) {
   const [catId, setCatId] = useState(startCat||"");
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(startTitle||"");
   const [grade, setGrade] = useState("");
   const [price, setPrice] = useState("");
   const [target, setTarget] = useState("30");
@@ -8413,6 +8414,7 @@ function PoolNewSheet({ cats, startCat, defaultName, phone, onClose, onDone, sho
     if(busy) return;
     const t = (title.trim() || (cat?cat.name+(grade.trim()?" "+grade.trim():""):"")).slice(0,80);
     if(!catId) { setMsg("Choose the bale category."); return; }
+    if(cat && String(cat.name).startsWith("Other (") && title.trim().length<3) { setMsg("Type the bale name as the pool title."); return; }
     if(t.length<3) { setMsg("Give the pool a title."); return; }
     if(poolNum(price)<1) { setMsg("Enter the price per bale."); return; }
     if(poolNum(target)<1) { setMsg("Enter how many bales you need."); return; }
@@ -8511,7 +8513,7 @@ function PoolManageSheet({ pool, cat, members, phone, name, onChat, onClose, rel
     const { error } = await sb.from("pools").update({ status:next }).eq("id",pool.id);
     setBusy(false);
     if(error) { showToast(poolErr(error),"error"); return; }
-    const msg = next==="collecting" ? `💰 Payments are open for "${pool.title}". Open Mtumba Pool → My pools to pay.` : next==="cancelled" ? `The pool "${pool.title}" was cancelled by the organizer.` : null;
+    const msg = next==="collecting" ? `💰 Payments are open for "${pool.title}". Open Mtumba Pool → My orders to pay.` : next==="cancelled" ? `The pool "${pool.title}" was cancelled by the organizer.` : null;
     if(msg) live.filter(m=>m.status==="joined").forEach(m=>poolNotify(m.member_phone, pool.organizer_name, msg));
     showToast("Pool updated ✅"); reload();
   }
@@ -8524,7 +8526,7 @@ function PoolManageSheet({ pool, cat, members, phone, name, onChat, onClose, rel
     if(to==="refunded") { const ok = await askConfirm("Record that you have refunded this trader outside KaziApa?", { okLabel:"Yes, refunded" }); if(!ok) return; }
     const { error } = await sb.rpc("pool_organizer_set", { p_member:m.id, p_status:to, p_note:note });
     if(error) { showToast(poolErr(error),"error"); return; }
-    const txt = to==="paid" ? `✅ Your payment for "${pool.title}" is confirmed.` : to==="disputed" ? `⚠️ Problem with your payment for "${pool.title}". Open Mtumba Pool → My pools.` : to==="refunded" ? `💸 Refund recorded for "${pool.title}".` : null;
+    const txt = to==="paid" ? `✅ Your payment for "${pool.title}" is confirmed.` : to==="disputed" ? `⚠️ Problem with your payment for "${pool.title}". Open Mtumba Pool → My orders.` : to==="refunded" ? `💸 Refund recorded for "${pool.title}".` : null;
     if(txt) poolNotify(m.member_phone, pool.organizer_name, txt);
     reload();
   }
@@ -8652,7 +8654,7 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
       sb.from("pools").select("*").order("created_at",{ ascending:false }).limit(200),
       sb.from("pool_members").select("*").order("created_at",{ ascending:false }).limit(400),
       sb.from("pool_organizers").select("phone,display_name").limit(1),
-      sb.from("pool_wants").select("category_id"),
+      sb.from("pool_wants").select("id,category_id,item_text,qty,created_at").order("created_at",{ ascending:false }),
     ]);
     if(c.error || p.error || m.error) { setErr("Could not load Mtumba Pool. Check your connection and try again."); setLoading(false); return; }
     setCats(c.data||[]); setPools(p.data||[]); setMembers(m.data||[]); setWants(w.data||[]);
@@ -8668,25 +8670,43 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
   const myRows = members.filter(r=>poolD9(r.member_phone)===me);
   const myRowByPool = {}; myRows.forEach(r=>{ if(!myRowByPool[r.pool_id] || r.status!=="cancelled") myRowByPool[r.pool_id]=r; });
   const poolById = {}; pools.forEach(p=>{ poolById[p.id]=p; });
-  const browsePools = pools.filter(p=>["open","collecting"].includes(p.status) && (!catId || p.category_id===catId));
   const myOrgPools = pools.filter(p=>poolD9(p.organizer_phone)===me);
   const qn = q.trim().toLowerCase();
   const matches = qn.length>=2 ? cats.filter(c=>{
     const hay = (c.name+" "+(c.synonyms||[]).join(" ")).toLowerCase();
     return qn.split(/\s+/).every(w=>hay.includes(w)) || (c.synonyms||[]).some(s=>qn.includes(String(s).toLowerCase()));
   }).slice(0,6) : [];
+  const matchIds = new Set(matches.map(c=>c.id));
+  const browsePools = pools.filter(p=>{
+    if(!["open","collecting"].includes(p.status)) return false;
+    if(catId) return p.category_id===catId;
+    if(qn.length>=2) return matchIds.has(p.category_id) || (p.title+" "+(p.grade||"")+" "+(p.description||"")).toLowerCase().includes(qn);
+    return true;
+  });
 
-  async function wantIt() {
-    if(wants.some(w=>w.category_id===catId)) { showToast("We have already noted your interest"); return; }
-    const n = await askPrompt("How many bales do you want?", { okLabel:"Save" });
+  async function wantItem(cid, text) {
+    const label = cid ? (catById[cid]||{}).name : text;
+    const dup = cid ? wants.some(w=>w.category_id===cid) : wants.some(w=>String(w.item_text||"").toLowerCase()===String(text).toLowerCase());
+    if(dup) { showToast("You already asked for this bale. See My orders."); setTab("mine"); return; }
+    const n = await askPrompt(`How many bales of ${label} do you want?`, { okLabel:"Save request" });
     if(n===null) return;
     const qty = Math.min(100, Math.max(1, poolNum(n)||1));
-    const { error } = await sb.from("pool_wants").insert({ member_phone:phone, member_name:name, category_id:catId, qty });
+    const row = cid ? { member_phone:phone, member_name:name, category_id:cid, qty }
+                    : { member_phone:phone, member_name:name, item_text:String(text).slice(0,80), qty };
+    const { error } = await sb.from("pool_wants").insert(row);
     if(error) { showToast(poolErr(error),"error"); return; }
-    showToast("Noted ✅ Organizers can see how many people want this bale");
-    load();
+    showToast("Request saved ✅ You can see it under My orders");
+    setQ(""); setCatId(""); setTab("mine"); load();
   }
-  const tabs = [["browse","Pools"],["mine","My pools"+(myRows.filter(r=>r.status!=="cancelled").length?` (${myRows.filter(r=>r.status!=="cancelled").length})`:"")]];
+  async function removeWant(w) {
+    const ok = await askConfirm("Remove this request?", { okLabel:"Remove" });
+    if(!ok) return;
+    const { error } = await sb.from("pool_wants").delete().eq("id", w.id);
+    if(error) { showToast(poolErr(error),"error"); return; }
+    showToast("Request removed"); load();
+  }
+  const mineCount = myRows.filter(r=>r.status!=="cancelled").length + wants.length;
+  const tabs = [["browse","Pools"],["mine","My orders"+(mineCount?` (${mineCount})`:"")]];
   if(isOrg) tabs.push(["org","Organizer"]);
   const mgPool = managePool ? poolById[managePool] : null;
 
@@ -8715,9 +8735,16 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
                 ))}
               </div>
             )}
+            {qn.length>=2 && !catId && (
+              <div onClick={()=>wantItem(null,q.trim())} style={{ border:`1.5px dashed ${T.primary}`,borderRadius:12,padding:"11px 13px",marginBottom:12,fontSize:13,fontWeight:700,color:T.primary,cursor:"pointer" }}>
+                Not in the list? Request “{q.trim()}” →
+              </div>
+            )}
             {browsePools.length===0 ? (
               catId ? (
-                <StateMessage icon="🧺" title="No pool for this bale yet" text="Tell the organizers you want it. When enough people ask, a pool opens." actionLabel="I want this bale" onAction={wantIt} />
+                <StateMessage icon="🧺" title="No pool for this bale yet" text="Tell the organizers you want it. When enough people ask, a pool opens." actionLabel="I want this bale" onAction={()=>wantItem(catId)} />
+              ) : qn.length>=2 ? (
+                <StateMessage icon="🧺" title={`No pool for “${q.trim()}” yet`} text="Send a request. Organizers see how many traders want it and can open a pool." actionLabel={`Request “${q.trim()}”`} onAction={()=>wantItem(null,q.trim())} />
               ) : (
                 <StateMessage icon="🧺" title="No pools open right now" text="Search for the bale you need and tell organizers you want it. New pools open when enough traders ask." />
               )
@@ -8727,11 +8754,41 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
             <div style={{ fontSize:11,color:T.textMuted,textAlign:"center",marginTop:14,lineHeight:1.5 }}>Broker or wholesaler? Email hello@kaziapa.co.ke to run pools on KaziApa.</div>
           </>
         ) : tab==="mine" ? (
-          myRows.length===0 ? (
-            <StateMessage icon="📦" title="You have not joined a pool" text="Open the Pools tab, pick a pool and join with the number of bales you need." actionLabel="Browse pools" onAction={()=>setTab("browse")} />
-          ) : myRows.filter(r=>poolById[r.pool_id]).map(r=>(
-            <PoolMineCard key={r.id} row={r} pool={poolById[r.pool_id]} phone={phone} name={name} onChat={onChat} reload={load} showToast={showToast} />
-          ))
+          (myRows.length===0 && wants.length===0) ? (
+            <StateMessage icon="📦" title="Nothing here yet" text="Join a pool, or search for a bale and send a request. Your pools and requests show here." actionLabel="Browse pools" onAction={()=>setTab("browse")} />
+          ) : (
+            <>
+              {wants.length>0 && (
+                <div style={{ marginBottom:16 }}>
+                  <div style={{ fontWeight:800,fontSize:14,color:T.text,marginBottom:8 }}>My bale requests</div>
+                  {wants.map(w=>{
+                    const nm = w.category_id ? ((catById[w.category_id]||{}).name||"Bale") : w.item_text;
+                    const openPool = w.category_id && pools.some(p=>p.category_id===w.category_id && p.status==="open");
+                    return (
+                      <div key={w.id} style={{ background:T.card,border:`1px solid ${T.border}`,borderRadius:14,padding:"11px 13px",marginBottom:8 }}>
+                        <div style={{ display:"flex",gap:8,alignItems:"flex-start" }}>
+                          <div style={{ flex:1,minWidth:0 }}>
+                            <div style={{ fontWeight:700,fontSize:14,color:T.text }}>{nm}</div>
+                            <div style={{ fontSize:12,color:T.textMuted,marginTop:2 }}>{w.qty} bale{w.qty===1?"":"s"} · asked {new Date(w.created_at).toLocaleDateString("en-KE",{ day:"numeric",month:"short" })}</div>
+                          </div>
+                          <PoolChip st={openPool?POOL_ST.collecting:POOL_MEM_ST.joined} />
+                        </div>
+                        <div style={{ fontSize:12,color:T.textMid,marginTop:6 }}>{openPool?"A pool is open for this bale.":"Waiting for an organizer to open a pool."}</div>
+                        <div style={{ display:"flex",gap:6,marginTop:8 }}>
+                          {openPool && <button onClick={()=>{ setCatId(w.category_id); setQ(""); setTab("browse"); }} style={poolSmallBtn(T.primary,"#fff")}>View pool</button>}
+                          <button onClick={()=>removeWant(w)} style={poolSmallBtn(T.surface,T.textMid)}>Remove</button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {myRows.length>0 && <div style={{ fontWeight:800,fontSize:14,color:T.text,marginBottom:8 }}>My pools</div>}
+              {myRows.filter(r=>poolById[r.pool_id]).map(r=>(
+                <PoolMineCard key={r.id} row={r} pool={poolById[r.pool_id]} phone={phone} name={name} onChat={onChat} reload={load} showToast={showToast} />
+              ))}
+            </>
+          )
         ) : (
           <>
             <Btn onClick={()=>setNewPool({ cat:"" })} style={{ marginBottom:14 }}>+ New pool</Btn>
@@ -8739,12 +8796,12 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
               <div style={{ marginBottom:16 }}>
                 <div style={{ fontWeight:800,fontSize:14,color:T.text,marginBottom:8 }}>What traders are asking for</div>
                 {[...demand].sort((a,b)=>b.bales-a.bales).map(d=>(
-                  <div key={d.category_id} style={{ display:"flex",alignItems:"center",gap:8,background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:"10px 12px",marginBottom:6 }}>
+                  <div key={d.category_id||("t:"+d.item_text)} style={{ display:"flex",alignItems:"center",gap:8,background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:"10px 12px",marginBottom:6 }}>
                     <div style={{ flex:1,minWidth:0 }}>
-                      <div style={{ fontSize:13,fontWeight:700,color:T.text }}>{(catById[d.category_id]||{}).name||"Category"}</div>
+                      <div style={{ fontSize:13,fontWeight:700,color:T.text }}>{d.category_id ? ((catById[d.category_id]||{}).name||"Category") : d.item_text}</div>
                       <div style={{ fontSize:11,color:T.textMuted }}>{d.people} trader{Number(d.people)===1?"":"s"} · {d.bales} bale{Number(d.bales)===1?"":"s"}</div>
                     </div>
-                    <button onClick={()=>setNewPool({ cat:d.category_id })} style={poolSmallBtn(T.primarySoft,T.primary)}>Open a pool</button>
+                    <button onClick={()=>setNewPool({ cat:d.category_id || ((cats.find(c=>String(c.name).startsWith("Other ("))||{}).id||""), title:d.category_id?"":(d.item_text||"") })} style={poolSmallBtn(T.primarySoft,T.primary)}>Open a pool</button>
                   </div>
                 ))}
               </div>
@@ -8760,7 +8817,7 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
       </div>
       {joinPool && <PoolJoinSheet pool={joinPool} cat={catById[joinPool.category_id]} mineRow={myRowByPool[joinPool.id]} phone={phone} name={name} showToast={showToast}
         onClose={()=>setJoinPool(null)} onDone={()=>{ setJoinPool(null); setTab("mine"); load(); }} />}
-      {newPool && <PoolNewSheet cats={cats} startCat={newPool.cat} defaultName={orgName||name} phone={phone} showToast={showToast}
+      {newPool && <PoolNewSheet cats={cats} startCat={newPool.cat} startTitle={newPool.title} defaultName={orgName||name} phone={phone} showToast={showToast}
         onClose={()=>setNewPool(null)} onDone={()=>{ setNewPool(null); load(); }} />}
       {mgPool && <PoolManageSheet pool={mgPool} cat={catById[mgPool.category_id]} members={members.filter(m=>m.pool_id===mgPool.id)} phone={phone} name={name}
         onChat={onChat} onClose={()=>setManagePool(null)} reload={load} showToast={showToast} />}
