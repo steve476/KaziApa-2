@@ -1332,7 +1332,7 @@ export default function KaziApa() {
     document.addEventListener("visibilitychange", onVis);
     return ()=>document.removeEventListener("visibilitychange", onVis);
   },[authStep]);
-  const SAFE_SCREENS = ["home","browse","requests","post","profile","chats","kiosk","kiosks","myListings","guidelines","privacy","terms","about","admin","housing","orders","nitume","market"];
+  const SAFE_SCREENS = ["home","browse","requests","post","profile","chats","kiosk","kiosks","myListings","guidelines","privacy","terms","about","admin","housing","orders","nitume","market","pool"];
   // Note: "marketProfile" is intentionally NOT in SAFE_SCREENS — it depends on
   // activeMarket, which isn't safe to restore blindly after a raw page refresh.
   // Note: "rentTracker" is intentionally NOT in SAFE_SCREENS — like "chat" and
@@ -2545,6 +2545,16 @@ export default function KaziApa() {
             <BannerArt name="market" size={64} />
             <span style={{ color:"#fff",display:"flex" }}><Icon n="chevron" s={20} /></span>
           </div>
+          <div role="button" tabIndex={0} className="ka-press" style={{ margin:"10px 16px 4px",background:`linear-gradient(130deg,#C2185B,#E5484D)`,borderRadius:18,padding:"16px 18px",cursor:"pointer",display:"flex",alignItems:"center",gap:12 }}
+            onClick={()=>nav("pool","home")} onKeyDown={e=>{ if(e.key==="Enter") nav("pool","home"); }}>
+            <div style={{ flex:1,minWidth:0 }}>
+              <div style={{ color:"#fff",fontSize:10,fontWeight:700,letterSpacing:1.2,marginBottom:5,opacity:0.9 }}>MTUMBA POOL</div>
+              <div style={{ color:"#fff",fontWeight:800,fontSize:16 }}>Buy bales together, pay less</div>
+              <div style={{ color:"rgba(255,255,255,0.9)",fontSize:12,marginTop:3 }}>Join a pool and share the wholesale price. You pay the organizer directly.</div>
+            </div>
+            <span style={{ fontSize:38 }}>🧺</span>
+            <span style={{ color:"#fff",display:"flex" }}><Icon n="chevron" s={20} /></span>
+          </div>
           <div role="button" tabIndex={0} className="ka-press" style={{ margin:"10px 16px 4px",background:`linear-gradient(130deg,#6B4EFF,#2F6BD8)`,borderRadius:18,padding:"16px 18px",cursor:"pointer",display:"flex",alignItems:"center",gap:12 }}
             onClick={()=>nav("hood","home")} onKeyDown={e=>{ if(e.key==="Enter") nav("hood","home"); }}>
             <div style={{ flex:1,minWidth:0 }}>
@@ -2855,6 +2865,13 @@ export default function KaziApa() {
       {/* KIOSK */}
       {screen==="kiosks" && (
         <KioskDirectoryScreen onBack={()=>nav("home","home")} />
+      )}
+
+      {/* MTUMBA POOL */}
+      {screen==="pool" && (
+        <MtumbaPoolScreen phone={phone} userName={userName} showToast={showToast}
+          onBack={()=>nav("home","home")}
+          onChat={(t)=>{ setActiveThread(t); nav("thread","profile"); }} />
       )}
 
       {screen==="kiosk" && (
@@ -8099,6 +8116,654 @@ function NitumeScreen({ town, showToast, onBack, userName, phone }) {
       {chatReq && (
         <NitumeChatThread req={chatReq} currentPhone={phone} currentName={userName} onClose={()=>setChatReq(null)} />
       )}
+    </div>
+  );
+}
+
+// ─── MTUMBA POOL ─────────────────────────────────────────────────────────────
+// Organizers (brokers / wholesalers) run pools, traders join, and the MONEY IS PAID
+// OUTSIDE KaziApa straight to the organizer's till / paybill. KaziApa only keeps the records.
+const POOL_ST = {
+  open:       { l:"Gathering orders", c:T.primary,    bg:T.primarySoft },
+  collecting: { l:"Payments open",    c:T.accentDark, bg:T.accentSoft },
+  ordered:    { l:"Bales ordered",    c:T.primary,    bg:T.primarySoft },
+  completed:  { l:"Completed",        c:T.success,    bg:T.successSoft },
+  cancelled:  { l:"Cancelled",        c:T.coral,      bg:T.coralSoft },
+};
+const POOL_MEM_ST = {
+  joined:         { l:"Joined",                 c:T.primary,    bg:T.primarySoft },
+  paid_submitted: { l:"Waiting for confirmation", c:T.accentDark, bg:T.accentSoft },
+  paid:           { l:"Payment confirmed",      c:T.success,    bg:T.successSoft },
+  disputed:       { l:"Payment problem",        c:T.coral,      bg:T.coralSoft },
+  collected:      { l:"Collected",              c:T.success,    bg:T.successSoft },
+  cancelled:      { l:"Cancelled",              c:T.textMuted,  bg:T.surface },
+  refunded:       { l:"Refunded",               c:T.textMuted,  bg:T.surface },
+};
+const POOL_PAY_METHODS = { till:"Buy Goods Till", paybill:"Paybill", pochi:"Pochi la Biashara", send:"Send money (phone)", bank:"Bank account" };
+const poolD9 = (x)=>String(x||"").replace(/\D/g,"").slice(-9);
+const poolMoney = (n)=>"KSh "+Number(n||0).toLocaleString("en-KE");
+const poolNum = (v)=>parseInt(String(v||"").replace(/\D/g,""),10)||0;
+function poolDaysLeft(d) {
+  const n = Math.ceil((new Date(d)-Date.now())/86400000);
+  if(isNaN(n)) return "";
+  if(n<0) return "Deadline passed";
+  if(n===0) return "Last day";
+  return n+" day"+(n===1?"":"s")+" left";
+}
+function poolErr(error) {
+  const m = String((error&&error.message)||"");
+  if((error&&error.code)==="23505" || /one_per_pool|duplicate key/i.test(m)) return "You already joined this pool.";
+  if(/row-level security|permission denied/i.test(m)) return "You are not allowed to do that.";
+  return (m.replace(/^.*?ERROR:\s*/,"").slice(0,160)) || "Something went wrong. Try again.";
+}
+async function poolNotify(phone, senderName, message) {
+  try {
+    await fetch("/api/notify-message", { method:"POST", headers:{ "Content-Type":"application/json" },
+      body:JSON.stringify({ token:getLoginToken(), phone, senderName, message }) });
+  } catch(e) {}
+}
+function poolPayLine(p) {
+  if(!p) return "";
+  if(p.method==="till") return "Buy Goods Till "+p.number;
+  if(p.method==="paybill") return "Paybill "+p.number+(p.account_ref?" · Account: "+p.account_ref:"");
+  if(p.method==="pochi") return "Pochi la Biashara "+p.number;
+  if(p.method==="send") return "Send money to "+p.number;
+  return "Bank: "+p.number;
+}
+function PoolChip({ st }) {
+  return <span style={{ background:st.bg,color:st.c,fontSize:10,fontWeight:700,padding:"3px 9px",borderRadius:20,whiteSpace:"nowrap" }}>{st.l}</span>;
+}
+function PoolBar({ joined, target }) {
+  const pct = Math.min(100, Math.round((joined||0)*100/(target||1)));
+  return (
+    <div>
+      <div style={{ height:8,background:T.border,borderRadius:8,overflow:"hidden" }}>
+        <div style={{ width:pct+"%",height:"100%",background:pct>=100?T.success:T.primary,borderRadius:8 }} />
+      </div>
+      <div style={{ fontSize:11,color:T.textMuted,marginTop:4 }}>{joined||0} of {target} bales</div>
+    </div>
+  );
+}
+function PoolMoneyNote() {
+  return (
+    <div style={{ background:T.accentSoft,border:`1px solid ${T.accent}55`,borderRadius:12,padding:"10px 12px",fontSize:12,color:T.textMid,lineHeight:1.5,marginBottom:12 }}>
+      <b>KaziApa does not collect or hold any money.</b> You pay the organizer directly, only after the price is final. Check the organizer before you pay.
+    </div>
+  );
+}
+function PoolSheetShell({ title, onClose, children }) {
+  return (
+    <div onClick={onClose} style={{ position:"fixed",left:0,right:0,top:0,bottom:0,background:T.overlay,zIndex:400,display:"flex",alignItems:"flex-end" }}>
+      <div onClick={e=>e.stopPropagation()} style={{ background:T.card,width:"100%",maxWidth:430,margin:"0 auto",maxHeight:"90vh",overflowY:"auto",borderRadius:"20px 20px 0 0",padding:"18px 16px 28px",boxSizing:"border-box" }}>
+        <div style={{ display:"flex",alignItems:"center",marginBottom:12 }}>
+          <div style={{ flex:1,fontWeight:800,fontSize:16,color:T.text }}>{title}</div>
+          <div onClick={onClose} style={{ fontSize:22,color:T.textMuted,cursor:"pointer",padding:"0 4px" }}>✕</div>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+const poolInput = { width:"100%",padding:"11px 13px",borderRadius:11,border:`1px solid ${T.border}`,fontSize:14,color:T.text,boxSizing:"border-box",background:T.card,outline:"none" };
+const poolSmallBtn = (bg,color)=>({ background:bg,color,border:"none",borderRadius:9,padding:"8px 12px",fontSize:12,fontWeight:700,cursor:"pointer" });
+
+function PoolCard({ pool, cat, mineRow, onOpen }) {
+  const st = POOL_ST[pool.status] || POOL_ST.open;
+  return (
+    <div onClick={onOpen} style={{ background:T.card,borderRadius:16,padding:14,marginBottom:10,border:`1px solid ${T.border}`,cursor:"pointer" }}>
+      <div style={{ display:"flex",gap:8,alignItems:"flex-start" }}>
+        <div style={{ flex:1,minWidth:0 }}>
+          <div style={{ fontWeight:800,fontSize:15,color:T.text }}>{pool.title}</div>
+          <div style={{ fontSize:12,color:T.textMuted,marginTop:2 }}>{cat?cat.grp+" · ":""}{pool.grade||"Any grade"}</div>
+        </div>
+        <PoolChip st={st} />
+      </div>
+      <div style={{ display:"flex",alignItems:"baseline",gap:6,margin:"10px 0 8px" }}>
+        <div style={{ fontWeight:800,fontSize:20,color:T.primary }}>{poolMoney(pool.price_per_bale)}</div>
+        <div style={{ fontSize:12,color:T.textMuted }}>per bale</div>
+      </div>
+      <PoolBar joined={pool.joined_bales} target={pool.target_bales} />
+      <div style={{ display:"flex",justifyContent:"space-between",fontSize:11,color:T.textMuted,marginTop:8 }}>
+        <span>By {pool.organizer_name}</span>
+        <span>{pool.status==="open"?poolDaysLeft(pool.deadline):POOL_ST[pool.status].l}</span>
+      </div>
+      {mineRow && mineRow.status!=="cancelled" && (
+        <div style={{ marginTop:8,fontSize:12,fontWeight:700,color:T.success }}>✓ You joined with {mineRow.qty} bale{mineRow.qty===1?"":"s"}</div>
+      )}
+    </div>
+  );
+}
+
+function PoolJoinSheet({ pool, cat, mineRow, phone, name, onClose, onDone, showToast }) {
+  const [qty, setQty] = useState("1");
+  const [market, setMarket] = useState("");
+  const [stage, setStage] = useState("");
+  const [specs, setSpecs] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const q = poolNum(qty);
+  const joined = mineRow && mineRow.status!=="cancelled" && mineRow.status!=="refunded";
+  async function join() {
+    if(busy) return;
+    if(q<1 || q>100) { setMsg("Enter how many bales you want (1 to 100)."); return; }
+    if(market.trim().length<2) { setMsg("Tell us your trading market or town."); return; }
+    if(stage.trim().length<2) { setMsg("Tell us where you will collect (stage or town)."); return; }
+    setBusy(true); setMsg("");
+    const { error } = await sb.from("pool_members").insert({ pool_id:pool.id, member_phone:phone, member_name:name, qty:q, specs:specs.trim()||null, market_text:market.trim(), stage:stage.trim() });
+    setBusy(false);
+    if(error) { setMsg(poolErr(error)); return; }
+    poolNotify(pool.organizer_phone, name, `🧺 ${name} joined "${pool.title}" for ${q} bale${q===1?"":"s"}.`);
+    showToast("You joined the pool ✅");
+    onDone();
+  }
+  return (
+    <PoolSheetShell title={pool.title} onClose={onClose}>
+      <div style={{ fontSize:12,color:T.textMuted,marginBottom:10 }}>{cat?cat.name+" · ":""}{pool.grade||"Any grade"} · by {pool.organizer_name}</div>
+      <div style={{ display:"flex",alignItems:"baseline",gap:6,marginBottom:8 }}>
+        <div style={{ fontWeight:800,fontSize:24,color:T.primary }}>{poolMoney(pool.price_per_bale)}</div>
+        <div style={{ fontSize:12,color:T.textMuted }}>per bale · {poolDaysLeft(pool.deadline)}</div>
+      </div>
+      <PoolBar joined={pool.joined_bales} target={pool.target_bales} />
+      {pool.description && <div style={{ fontSize:13,color:T.textMid,marginTop:12,lineHeight:1.5 }}>{pool.description}</div>}
+      {pool.delivery_note && <div style={{ fontSize:12,color:T.textMid,marginTop:8 }}>🚚 {pool.delivery_note}</div>}
+      <div style={{ height:14 }} />
+      <PoolMoneyNote />
+      {joined ? (
+        <div style={{ textAlign:"center",padding:"10px 0",fontSize:14,fontWeight:700,color:T.success }}>✓ You already joined. Open “My pools” to follow it.</div>
+      ) : pool.status!=="open" ? (
+        <div style={{ textAlign:"center",padding:"10px 0",fontSize:14,color:T.textMuted }}>This pool is closed to new members.</div>
+      ) : (
+        <>
+          <Field label="How many bales?" value={qty} onChange={v=>setQty(v.replace(/\D/g,"").slice(0,3))} type="tel" placeholder="e.g. 2" />
+          <Field label="Your trading market or town" value={market} onChange={setMarket} placeholder="e.g. Kibuye, Kisumu" />
+          <Field label="Where will you collect?" value={stage} onChange={setStage} placeholder="e.g. Kibuye stage" />
+          <Field label="Size, grade or other details (optional)" value={specs} onChange={setSpecs} placeholder="e.g. sizes 4–12, plain only" rows={2} />
+          <div style={{ fontSize:12,color:T.textMuted,marginBottom:10,lineHeight:1.5 }}>
+            Estimated total: <b style={{ color:T.text }}>{poolMoney(q*pool.price_per_bale)}</b>. The organizer can see your name and phone number to complete your order. Other traders cannot.
+          </div>
+          {msg && <div role="alert" style={{ color:T.coral,fontSize:13,fontWeight:600,marginBottom:10 }}>{msg}</div>}
+          <Btn onClick={join} disabled={busy}>{busy?"Joining…":"Join this pool"}</Btn>
+        </>
+      )}
+    </PoolSheetShell>
+  );
+}
+
+function PoolMineCard({ row, pool, phone, name, onChat, reload, showToast }) {
+  const [open, setOpen] = useState(false);
+  const [pay, setPay] = useState(null);
+  const [code, setCode] = useState("");
+  const [amount, setAmount] = useState(String(row.qty*pool.price_per_bale));
+  const [busy, setBusy] = useState(false);
+  const st = POOL_MEM_ST[row.status] || POOL_MEM_ST.joined;
+  const total = row.qty*pool.price_per_bale;
+  const canPay = pool.status==="collecting" && (row.status==="joined" || row.status==="disputed");
+  useEffect(()=>{
+    if(!open || pay!==null) return;
+    if(!["collecting","ordered","completed"].includes(pool.status)) return;
+    sb.from("pool_pay").select("*").eq("pool_id",pool.id).maybeSingle().then(({ data })=>setPay(data||false));
+  },[open]);
+  async function submit() {
+    if(busy) return;
+    const c = code.trim().toUpperCase().replace(/\s/g,"");
+    if(!/^[A-Z0-9]{10}$/.test(c)) { showToast("Enter the 10-character M-Pesa code from your payment message","error"); return; }
+    const amt = poolNum(amount);
+    if(amt<1) { showToast("Enter the amount you paid","error"); return; }
+    setBusy(true);
+    const { error } = await sb.rpc("pool_submit_payment", { p_member:row.id, p_code:c, p_amount:amt });
+    setBusy(false);
+    if(error) { showToast(poolErr(error),"error"); return; }
+    poolNotify(pool.organizer_phone, name, `💰 ${name} paid ${poolMoney(amt)} for "${pool.title}" (code ${c}). Please confirm.`);
+    showToast("Sent. The organizer will confirm your payment ✅");
+    setCode(""); reload();
+  }
+  async function leave() {
+    const ok = await askConfirm("Leave this pool? You can join again while it is still open.", { okLabel:"Leave pool" });
+    if(!ok) return;
+    const { error } = await sb.rpc("pool_leave", { p_member:row.id });
+    if(error) { showToast(poolErr(error),"error"); return; }
+    showToast("You left the pool"); reload();
+  }
+  return (
+    <div style={{ background:T.card,borderRadius:16,padding:14,marginBottom:10,border:`1px solid ${T.border}` }}>
+      <div onClick={()=>setOpen(!open)} style={{ cursor:"pointer" }}>
+        <div style={{ display:"flex",gap:8,alignItems:"flex-start" }}>
+          <div style={{ flex:1,minWidth:0 }}>
+            <div style={{ fontWeight:800,fontSize:15,color:T.text }}>{pool.title}</div>
+            <div style={{ fontSize:12,color:T.textMuted,marginTop:2 }}>{row.qty} bale{row.qty===1?"":"s"} × {poolMoney(pool.price_per_bale)} = <b style={{ color:T.text }}>{poolMoney(total)}</b></div>
+          </div>
+          <PoolChip st={st} />
+        </div>
+        <div style={{ fontSize:11,color:T.textMuted,marginTop:6 }}>Pool: {POOL_ST[pool.status].l} · {pool.joined_bales}/{pool.target_bales} bales</div>
+      </div>
+      {open && (
+        <div style={{ marginTop:12,borderTop:`1px solid ${T.border}`,paddingTop:12 }}>
+          {row.specs && <div style={{ fontSize:12,color:T.textMid,marginBottom:6 }}>Details: {row.specs}</div>}
+          <div style={{ fontSize:12,color:T.textMid,marginBottom:10 }}>Collect at: {row.stage||"—"}</div>
+          {row.status==="joined" && pool.status==="open" && <div style={{ fontSize:13,color:T.textMid,marginBottom:10,lineHeight:1.5 }}>Waiting for the pool to fill. The organizer will open payments when the price is final.</div>}
+          {row.status==="joined" && pool.status==="collecting" && <div style={{ fontSize:13,color:T.textMid,marginBottom:10 }}>Payments are open. Pay the organizer below, then send the M-Pesa code.</div>}
+          {row.status==="paid_submitted" && <div style={{ fontSize:13,color:T.textMid,marginBottom:10 }}>Code {row.mpesa_code} sent. Waiting for the organizer to confirm.</div>}
+          {row.status==="paid" && <div style={{ fontSize:13,color:T.success,fontWeight:700,marginBottom:10 }}>Payment confirmed ✅. The organizer will tell you when the bales arrive.</div>}
+          {row.status==="disputed" && <div style={{ fontSize:13,color:T.coral,marginBottom:10,lineHeight:1.5 }}>The organizer could not confirm your payment. {row.pay_note||""} Check with them in chat{canPay?", or send the correct code below":""}.</div>}
+          {canPay && (
+            <div style={{ background:T.surface,borderRadius:12,padding:12,marginBottom:10 }}>
+              <PoolMoneyNote />
+              {pay===null && <div style={{ fontSize:12,color:T.textMuted }}>Loading payment details…</div>}
+              {pay===false && <div style={{ fontSize:12,color:T.coral }}>Payment details are not available yet. Ask the organizer in chat.</div>}
+              {pay && (
+                <>
+                  <div style={{ fontWeight:800,fontSize:15,color:T.text }}>{poolPayLine(pay)}</div>
+                  <div style={{ fontSize:12,color:T.textMid,marginTop:2 }}>Name: {pay.account_name}</div>
+                  {pay.instructions && <div style={{ fontSize:12,color:T.textMid,marginTop:2 }}>{pay.instructions}</div>}
+                  <div style={{ fontSize:13,color:T.text,margin:"8px 0" }}>Pay <b>{poolMoney(total)}</b></div>
+                  <button onClick={()=>{ try{ navigator.clipboard.writeText(pay.number); showToast("Number copied"); }catch(e){} }} style={poolSmallBtn(T.primarySoft,T.primary)}>Copy number</button>
+                  <div style={{ height:12 }} />
+                  <label style={{ fontSize:12,fontWeight:700,color:T.text,display:"block",marginBottom:6 }}>M-Pesa code (from your message)</label>
+                  <input value={code} onChange={e=>setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,10))} placeholder="e.g. SHK7X2L9QP" style={{ ...poolInput,letterSpacing:1,marginBottom:10 }} />
+                  <label style={{ fontSize:12,fontWeight:700,color:T.text,display:"block",marginBottom:6 }}>Amount you paid (KSh)</label>
+                  <input value={amount} onChange={e=>setAmount(e.target.value.replace(/\D/g,"").slice(0,8))} type="tel" style={{ ...poolInput,marginBottom:12 }} />
+                  <Btn onClick={submit} disabled={busy}>{busy?"Sending…":"I have paid. Send code"}</Btn>
+                </>
+              )}
+            </div>
+          )}
+          <div style={{ display:"flex",gap:8,flexWrap:"wrap" }}>
+            <button onClick={()=>onChat({ listing_id:`pool-${pool.id}`, listing_title:`Pool: ${pool.title}`.slice(0,60), buyer_phone:phone, buyer_name:name, seller_phone:pool.organizer_phone, seller_name:pool.organizer_name })} style={poolSmallBtn(T.primary,"#fff")}>💬 Chat with {pool.organizer_name}</button>
+            {row.status==="joined" && <button onClick={leave} style={poolSmallBtn(T.coralSoft,T.coral)}>Leave pool</button>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PoolPayFields({ f, set }) {
+  return (
+    <>
+      <div style={{ marginBottom:14 }}>
+        <label style={{ fontSize:12,fontWeight:700,color:T.text,display:"block",marginBottom:7 }}>How should traders pay you?</label>
+        <select value={f.method} onChange={e=>set({ ...f, method:e.target.value })} style={poolInput}>
+          {Object.keys(POOL_PAY_METHODS).map(k=><option key={k} value={k}>{POOL_PAY_METHODS[k]}</option>)}
+        </select>
+      </div>
+      <Field label={f.method==="send"||f.method==="pochi"?"Phone number":f.method==="bank"?"Bank and account number":"Till / Paybill number"} value={f.number} onChange={v=>set({ ...f, number:v.slice(0,40) })} placeholder="e.g. 123456" />
+      {f.method==="paybill" && <Field label="Account number (if any)" value={f.ref} onChange={v=>set({ ...f, ref:v.slice(0,40) })} placeholder="e.g. your name" />}
+      <Field label="Name traders will see when paying" value={f.name} onChange={v=>set({ ...f, name:v.slice(0,80) })} placeholder="e.g. Araff Mtumba Bales" />
+      <Field label="Payment note (optional)" value={f.note} onChange={v=>set({ ...f, note:v.slice(0,200) })} placeholder="e.g. Pay before Friday 6pm" rows={2} />
+    </>
+  );
+}
+
+function PoolNewSheet({ cats, startCat, defaultName, phone, onClose, onDone, showToast }) {
+  const [catId, setCatId] = useState(startCat||"");
+  const [title, setTitle] = useState("");
+  const [grade, setGrade] = useState("");
+  const [price, setPrice] = useState("");
+  const [target, setTarget] = useState("30");
+  const [date, setDate] = useState("");
+  const [note, setNote] = useState("");
+  const [desc, setDesc] = useState("");
+  const [pf, setPf] = useState({ method:"till", number:"", ref:"", name:defaultName||"", note:"" });
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const cat = cats.find(c=>c.id===catId);
+  const minDate = new Date(Date.now()+86400000).toISOString().slice(0,10);
+  const maxDate = new Date(Date.now()+119*86400000).toISOString().slice(0,10);
+  async function save() {
+    if(busy) return;
+    const t = (title.trim() || (cat?cat.name+(grade.trim()?" "+grade.trim():""):"")).slice(0,80);
+    if(!catId) { setMsg("Choose the bale category."); return; }
+    if(t.length<3) { setMsg("Give the pool a title."); return; }
+    if(poolNum(price)<1) { setMsg("Enter the price per bale."); return; }
+    if(poolNum(target)<1) { setMsg("Enter how many bales you need."); return; }
+    if(!date || date<minDate || date>maxDate) { setMsg("Pick a deadline between tomorrow and 4 months from now."); return; }
+    if(pf.number.trim().length<3 || pf.name.trim().length<2) { setMsg("Add your payment number and name."); return; }
+    setBusy(true); setMsg("");
+    const dl = new Date(date+"T23:59:00").toISOString();
+    const { data, error } = await sb.from("pools").insert({
+      organizer_phone:phone, organizer_name:defaultName||"Organizer", category_id:catId, title:t,
+      grade:grade.trim()||null, description:desc.trim()||null, price_per_bale:poolNum(price),
+      target_bales:poolNum(target), deadline:dl, delivery_note:note.trim()||null,
+    }).select("id").single();
+    if(error || !data) { setBusy(false); setMsg(poolErr(error)); return; }
+    const pr = await sb.from("pool_pay").insert({ pool_id:data.id, method:pf.method, number:pf.number.trim(), account_ref:pf.ref.trim()||null, account_name:pf.name.trim(), instructions:pf.note.trim()||null });
+    setBusy(false);
+    if(pr.error) { showToast("Pool created, but payment details failed. Open the pool and add them.","error"); onDone(); return; }
+    showToast("Pool created ✅");
+    onDone();
+  }
+  return (
+    <PoolSheetShell title="New pool" onClose={onClose}>
+      <div style={{ marginBottom:14 }}>
+        <label style={{ fontSize:12,fontWeight:700,color:T.text,display:"block",marginBottom:7 }}>Bale category</label>
+        <select value={catId} onChange={e=>setCatId(e.target.value)} style={poolInput}>
+          <option value="">Choose…</option>
+          {cats.map(c=><option key={c.id} value={c.id}>{c.grp} · {c.name}</option>)}
+        </select>
+      </div>
+      <Field label="Grade or quality" value={grade} onChange={v=>setGrade(v.slice(0,60))} placeholder="e.g. Grade A, cream" />
+      <Field label="Pool title (optional)" value={title} onChange={v=>setTitle(v.slice(0,80))} placeholder={cat?cat.name:"Filled in from the category"} />
+      <Field label="Price per bale (KSh)" value={price} onChange={v=>setPrice(v.replace(/\D/g,"").slice(0,6))} type="tel" placeholder="e.g. 17500" />
+      <Field label="Bales needed in total" value={target} onChange={v=>setTarget(v.replace(/\D/g,"").slice(0,4))} type="tel" placeholder="e.g. 30" />
+      <div style={{ marginBottom:14 }}>
+        <label style={{ fontSize:12,fontWeight:700,color:T.text,display:"block",marginBottom:7 }}>Join deadline</label>
+        <input type="date" value={date} min={minDate} max={maxDate} onChange={e=>setDate(e.target.value)} style={poolInput} />
+      </div>
+      <Field label="Delivery or collection note (optional)" value={note} onChange={v=>setNote(v.slice(0,200))} placeholder="e.g. Delivered to Kibuye stage, stage fee KSh 100 extra" rows={2} />
+      <Field label="About these bales (optional)" value={desc} onChange={v=>setDesc(v.slice(0,600))} placeholder="Origin, what is inside, why this price" rows={3} />
+      <div style={{ fontWeight:800,fontSize:13,color:T.text,margin:"6px 0 10px" }}>Your payment details</div>
+      <div style={{ fontSize:12,color:T.textMuted,marginBottom:10,lineHeight:1.5 }}>Traders see these only after they join and you open payments. KaziApa never receives the money.</div>
+      <PoolPayFields f={pf} set={setPf} />
+      {msg && <div role="alert" style={{ color:T.coral,fontSize:13,fontWeight:600,marginBottom:10 }}>{msg}</div>}
+      <Btn onClick={save} disabled={busy}>{busy?"Creating…":"Create pool"}</Btn>
+    </PoolSheetShell>
+  );
+}
+
+function PoolManageSheet({ pool, cat, members, phone, name, onChat, onClose, reload, showToast }) {
+  const [pay, setPay] = useState(null);
+  const [editPay, setEditPay] = useState(false);
+  const [pf, setPf] = useState({ method:"till", number:"", ref:"", name:"", note:"" });
+  const [editing, setEditing] = useState(false);
+  const [ePrice, setEPrice] = useState(String(pool.price_per_bale));
+  const [eTarget, setETarget] = useState(String(pool.target_bales));
+  const [eDate, setEDate] = useState(String(pool.deadline).slice(0,10));
+  const [busy, setBusy] = useState(false);
+  const live = members.filter(m=>!["cancelled","refunded"].includes(m.status));
+  const dead = members.filter(m=>["cancelled","refunded"].includes(m.status));
+  const expected = live.reduce((s,m)=>s+m.qty*pool.price_per_bale,0);
+  const confirmed = members.filter(m=>["paid","collected"].includes(m.status)).reduce((s,m)=>s+m.qty*pool.price_per_bale,0);
+  const st = POOL_ST[pool.status];
+  function loadPay() {
+    sb.from("pool_pay").select("*").eq("pool_id",pool.id).maybeSingle().then(({ data })=>{
+      setPay(data||false);
+      if(data) setPf({ method:data.method, number:data.number, ref:data.account_ref||"", name:data.account_name, note:data.instructions||"" });
+    });
+  }
+  useEffect(()=>{ loadPay(); },[pool.id]);
+  async function savePay() {
+    if(pf.number.trim().length<3 || pf.name.trim().length<2) { showToast("Add your payment number and name","error"); return; }
+    setBusy(true);
+    const row = { method:pf.method, number:pf.number.trim(), account_ref:pf.ref.trim()||null, account_name:pf.name.trim(), instructions:pf.note.trim()||null };
+    const r = pay ? await sb.from("pool_pay").update(row).eq("pool_id",pool.id) : await sb.from("pool_pay").insert({ pool_id:pool.id, ...row });
+    setBusy(false);
+    if(r.error) { showToast(poolErr(r.error),"error"); return; }
+    showToast("Payment details saved ✅"); setEditPay(false); loadPay();
+  }
+  async function saveEdit() {
+    const price = poolNum(ePrice), target = poolNum(eTarget);
+    if(price<1 || target<1) { showToast("Check the price and target","error"); return; }
+    setBusy(true);
+    const { error } = await sb.from("pools").update({ price_per_bale:price, target_bales:target, deadline:new Date(eDate+"T23:59:00").toISOString() }).eq("id",pool.id);
+    setBusy(false);
+    if(error) { showToast(poolErr(error),"error"); return; }
+    showToast("Pool updated ✅"); setEditing(false); reload();
+  }
+  async function moveTo(next) {
+    let text;
+    if(next==="collecting") text = `Open payments at ${poolMoney(pool.price_per_bale)} per bale? The price is locked after this and ${live.filter(m=>m.status==="joined").length} member(s) will be told to pay you.`;
+    else if(next==="ordered") text = "Mark the bales as ordered from your supplier?";
+    else if(next==="completed") text = "Mark this pool as completed?";
+    else text = "Cancel this pool? Members who have not paid are cancelled. Anyone who already paid must be refunded by you.";
+    const ok = await askConfirm(text, { okLabel: next==="cancelled"?"Cancel pool":"Yes" });
+    if(!ok) return;
+    setBusy(true);
+    const { error } = await sb.from("pools").update({ status:next }).eq("id",pool.id);
+    setBusy(false);
+    if(error) { showToast(poolErr(error),"error"); return; }
+    const msg = next==="collecting" ? `💰 Payments are open for "${pool.title}". Open Mtumba Pool → My pools to pay.` : next==="cancelled" ? `The pool "${pool.title}" was cancelled by the organizer.` : null;
+    if(msg) live.filter(m=>m.status==="joined").forEach(m=>poolNotify(m.member_phone, pool.organizer_name, msg));
+    showToast("Pool updated ✅"); reload();
+  }
+  async function setMember(m, to) {
+    let note = null;
+    if(to==="disputed") {
+      note = await askPrompt("Why can't you confirm it? The trader will see this.", { okLabel:"Dispute" });
+      if(note===null) return;
+    }
+    if(to==="refunded") { const ok = await askConfirm("Record that you have refunded this trader outside KaziApa?", { okLabel:"Yes, refunded" }); if(!ok) return; }
+    const { error } = await sb.rpc("pool_organizer_set", { p_member:m.id, p_status:to, p_note:note });
+    if(error) { showToast(poolErr(error),"error"); return; }
+    const txt = to==="paid" ? `✅ Your payment for "${pool.title}" is confirmed.` : to==="disputed" ? `⚠️ Problem with your payment for "${pool.title}". Open Mtumba Pool → My pools.` : to==="refunded" ? `💸 Refund recorded for "${pool.title}".` : null;
+    if(txt) poolNotify(m.member_phone, pool.organizer_name, txt);
+    reload();
+  }
+  function copyList() {
+    const paid = members.filter(m=>["paid","collected"].includes(m.status));
+    if(!paid.length) { showToast("No confirmed payments yet","error"); return; }
+    const lines = paid.map((m,i)=>`${i+1}. ${m.member_name} (${m.member_phone}) · ${m.qty} bale${m.qty===1?"":"s"} · ${m.stage||m.market_text||""}${m.specs?" · "+m.specs:""}`);
+    const txt = `${pool.title}: ${paid.reduce((s,m)=>s+m.qty,0)} bales paid\n`+lines.join("\n");
+    try { navigator.clipboard.writeText(txt); showToast("Order list copied"); } catch(e) { showToast("Could not copy","error"); }
+  }
+  const act = (bg,c)=>poolSmallBtn(bg,c);
+  return (
+    <PoolSheetShell title={pool.title} onClose={onClose}>
+      <div style={{ display:"flex",gap:8,alignItems:"center",marginBottom:10 }}>
+        <PoolChip st={st} />
+        <div style={{ fontSize:12,color:T.textMuted }}>{cat?cat.name:""} · {poolDaysLeft(pool.deadline)}</div>
+      </div>
+      <PoolBar joined={pool.joined_bales} target={pool.target_bales} />
+      <div style={{ display:"flex",gap:8,margin:"12px 0" }}>
+        <div style={{ flex:1,background:T.surface,borderRadius:12,padding:10 }}>
+          <div style={{ fontSize:11,color:T.textMuted }}>Expected</div>
+          <div style={{ fontWeight:800,fontSize:14,color:T.text }}>{poolMoney(expected)}</div>
+        </div>
+        <div style={{ flex:1,background:T.successSoft,borderRadius:12,padding:10 }}>
+          <div style={{ fontSize:11,color:T.textMuted }}>Confirmed paid</div>
+          <div style={{ fontWeight:800,fontSize:14,color:T.success }}>{poolMoney(confirmed)}</div>
+        </div>
+      </div>
+      <div style={{ display:"flex",gap:8,flexWrap:"wrap",marginBottom:14 }}>
+        {pool.status==="open" && <button disabled={busy} onClick={()=>moveTo("collecting")} style={act(T.primary,"#fff")}>Open payments</button>}
+        {pool.status==="collecting" && <button disabled={busy} onClick={()=>moveTo("ordered")} style={act(T.primary,"#fff")}>Mark bales ordered</button>}
+        {pool.status==="ordered" && <button disabled={busy} onClick={()=>moveTo("completed")} style={act(T.success,"#fff")}>Mark completed</button>}
+        {pool.status==="open" && <button onClick={()=>setEditing(!editing)} style={act(T.primarySoft,T.primary)}>Edit price / target</button>}
+        {!["completed","cancelled"].includes(pool.status) && <button disabled={busy} onClick={()=>moveTo("cancelled")} style={act(T.coralSoft,T.coral)}>Cancel pool</button>}
+        <button onClick={copyList} style={act(T.surface,T.textMid)}>Copy paid order list</button>
+      </div>
+      {editing && (
+        <div style={{ background:T.surface,borderRadius:12,padding:12,marginBottom:14 }}>
+          <Field label="Price per bale (KSh)" value={ePrice} onChange={v=>setEPrice(v.replace(/\D/g,"").slice(0,6))} type="tel" />
+          <Field label="Bales needed" value={eTarget} onChange={v=>setETarget(v.replace(/\D/g,"").slice(0,4))} type="tel" />
+          <div style={{ marginBottom:12 }}>
+            <label style={{ fontSize:12,fontWeight:700,color:T.text,display:"block",marginBottom:7 }}>Join deadline</label>
+            <input type="date" value={eDate} onChange={e=>setEDate(e.target.value)} style={poolInput} />
+          </div>
+          <Btn onClick={saveEdit} disabled={busy}>Save changes</Btn>
+        </div>
+      )}
+      <div style={{ background:T.surface,borderRadius:12,padding:12,marginBottom:14 }}>
+        <div style={{ display:"flex",alignItems:"center" }}>
+          <div style={{ flex:1,fontWeight:800,fontSize:13,color:T.text }}>Payment details</div>
+          <button onClick={()=>setEditPay(!editPay)} style={act(T.primarySoft,T.primary)}>{editPay?"Close":pay?"Edit":"Add"}</button>
+        </div>
+        {!editPay && pay && <div style={{ fontSize:13,color:T.textMid,marginTop:6 }}>{poolPayLine(pay)} · {pay.account_name}</div>}
+        {!editPay && pay===false && <div style={{ fontSize:13,color:T.coral,marginTop:6 }}>Not added yet. You need them before you can open payments.</div>}
+        {editPay && (
+          <div style={{ marginTop:10 }}>
+            <PoolPayFields f={pf} set={setPf} />
+            <Btn onClick={savePay} disabled={busy}>Save payment details</Btn>
+          </div>
+        )}
+      </div>
+      <div style={{ fontWeight:800,fontSize:14,color:T.text,marginBottom:8 }}>Members ({live.length})</div>
+      {live.length===0 && <div style={{ fontSize:13,color:T.textMuted,marginBottom:10 }}>Nobody has joined yet.</div>}
+      {live.map(m=>{
+        const ms = POOL_MEM_ST[m.status]||POOL_MEM_ST.joined;
+        const due = m.qty*pool.price_per_bale;
+        const mismatch = m.status==="paid_submitted" && m.paid_amount!==due;
+        return (
+          <div key={m.id} style={{ border:`1px solid ${T.border}`,borderRadius:12,padding:12,marginBottom:8 }}>
+            <div style={{ display:"flex",gap:8,alignItems:"flex-start" }}>
+              <div style={{ flex:1,minWidth:0 }}>
+                <div style={{ fontWeight:700,fontSize:14,color:T.text }}>{m.member_name} · {m.qty} bale{m.qty===1?"":"s"}</div>
+                <div style={{ fontSize:12,color:T.textMid,marginTop:2 }}>{m.member_phone} · {m.market_text||"—"} · collect: {m.stage||"—"}</div>
+                {m.specs && <div style={{ fontSize:12,color:T.textMid,marginTop:2 }}>Wants: {m.specs}</div>}
+                <div style={{ fontSize:12,color:T.textMuted,marginTop:2 }}>Due: {poolMoney(due)}</div>
+              </div>
+              <PoolChip st={ms} />
+            </div>
+            {m.status==="paid_submitted" && (
+              <div style={{ background:mismatch?T.coralSoft:T.accentSoft,borderRadius:10,padding:"8px 10px",marginTop:8,fontSize:12,color:T.text }}>
+                Code <b>{m.mpesa_code}</b> · says paid {poolMoney(m.paid_amount)}{mismatch?` (expected ${poolMoney(due)})`:""}. Check it in your M-Pesa messages before you confirm.
+              </div>
+            )}
+            {m.status==="disputed" && m.pay_note && <div style={{ fontSize:12,color:T.coral,marginTop:6 }}>{m.pay_note}</div>}
+            <div style={{ display:"flex",gap:6,flexWrap:"wrap",marginTop:8 }}>
+              <button onClick={()=>onChat({ listing_id:`pool-${pool.id}`, listing_title:`Pool: ${pool.title}`.slice(0,60), buyer_phone:m.member_phone, buyer_name:m.member_name, seller_phone:pool.organizer_phone, seller_name:pool.organizer_name })} style={act(T.primarySoft,T.primary)}>💬 Chat</button>
+              <a href={"https://wa.me/254"+poolD9(m.member_phone)} target="_blank" rel="noreferrer" style={{ ...act(T.successSoft,T.success),textDecoration:"none",display:"inline-block" }}>WhatsApp</a>
+              {m.status==="paid_submitted" && <button onClick={()=>setMember(m,"paid")} style={act(T.success,"#fff")}>Confirm payment</button>}
+              {(m.status==="paid_submitted"||m.status==="paid") && <button onClick={()=>setMember(m,"disputed")} style={act(T.coralSoft,T.coral)}>Problem</button>}
+              {m.status==="paid" && <button onClick={()=>setMember(m,"collected")} style={act(T.success,"#fff")}>Mark collected</button>}
+              {["paid","disputed","collected"].includes(m.status) && <button onClick={()=>setMember(m,"refunded")} style={act(T.surface,T.textMid)}>Refunded</button>}
+              {(m.status==="joined"||m.status==="disputed") && <button onClick={()=>setMember(m,"cancelled")} style={act(T.surface,T.textMuted)}>Remove</button>}
+            </div>
+          </div>
+        );
+      })}
+      {dead.length>0 && <div style={{ fontSize:12,color:T.textMuted,marginTop:6 }}>{dead.length} cancelled or refunded: {dead.map(m=>m.member_name).join(", ")}</div>}
+    </PoolSheetShell>
+  );
+}
+
+function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
+  const [tab, setTab] = useState("browse");
+  const [cats, setCats] = useState([]);
+  const [pools, setPools] = useState([]);
+  const [members, setMembers] = useState([]);
+  const [wants, setWants] = useState([]);
+  const [demand, setDemand] = useState([]);
+  const [isOrg, setIsOrg] = useState(false);
+  const [orgName, setOrgName] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+  const [q, setQ] = useState("");
+  const [catId, setCatId] = useState("");
+  const [joinPool, setJoinPool] = useState(null);
+  const [managePool, setManagePool] = useState(null);
+  const [newPool, setNewPool] = useState(null);
+  const me = poolD9(phone);
+  const name = userName || "Trader";
+
+  async function load() {
+    setErr("");
+    const [c,p,m,o,w] = await Promise.all([
+      sb.from("bale_categories").select("id,name,grp,synonyms").order("sort"),
+      sb.from("pools").select("*").order("created_at",{ ascending:false }).limit(200),
+      sb.from("pool_members").select("*").order("created_at",{ ascending:false }).limit(400),
+      sb.from("pool_organizers").select("phone,display_name").limit(1),
+      sb.from("pool_wants").select("category_id"),
+    ]);
+    if(c.error || p.error || m.error) { setErr("Could not load Mtumba Pool. Check your connection and try again."); setLoading(false); return; }
+    setCats(c.data||[]); setPools(p.data||[]); setMembers(m.data||[]); setWants(w.data||[]);
+    const org = !o.error && (o.data||[]).length>0;
+    setIsOrg(org);
+    if(org) setOrgName(o.data[0].display_name||"");
+    if(org) { const d = await sb.rpc("pool_want_counts"); setDemand(d.data||[]); }
+    setLoading(false);
+  }
+  useEffect(()=>{ load(); },[]);
+
+  const catById = {}; cats.forEach(c=>{ catById[c.id]=c; });
+  const myRows = members.filter(r=>poolD9(r.member_phone)===me);
+  const myRowByPool = {}; myRows.forEach(r=>{ if(!myRowByPool[r.pool_id] || r.status!=="cancelled") myRowByPool[r.pool_id]=r; });
+  const poolById = {}; pools.forEach(p=>{ poolById[p.id]=p; });
+  const browsePools = pools.filter(p=>["open","collecting"].includes(p.status) && (!catId || p.category_id===catId));
+  const myOrgPools = pools.filter(p=>poolD9(p.organizer_phone)===me);
+  const qn = q.trim().toLowerCase();
+  const matches = qn.length>=2 ? cats.filter(c=>{
+    const hay = (c.name+" "+(c.synonyms||[]).join(" ")).toLowerCase();
+    return qn.split(/\s+/).every(w=>hay.includes(w)) || (c.synonyms||[]).some(s=>qn.includes(String(s).toLowerCase()));
+  }).slice(0,6) : [];
+
+  async function wantIt() {
+    if(wants.some(w=>w.category_id===catId)) { showToast("We have already noted your interest"); return; }
+    const n = await askPrompt("How many bales do you want?", { okLabel:"Save" });
+    if(n===null) return;
+    const qty = Math.min(100, Math.max(1, poolNum(n)||1));
+    const { error } = await sb.from("pool_wants").insert({ member_phone:phone, member_name:name, category_id:catId, qty });
+    if(error) { showToast(poolErr(error),"error"); return; }
+    showToast("Noted ✅ Organizers can see how many people want this bale");
+    load();
+  }
+  const tabs = [["browse","Pools"],["mine","My pools"+(myRows.filter(r=>r.status!=="cancelled").length?` (${myRows.filter(r=>r.status!=="cancelled").length})`:"")]];
+  if(isOrg) tabs.push(["org","Organizer"]);
+  const mgPool = managePool ? poolById[managePool] : null;
+
+  return (
+    <div>
+      <BackHeader title="Mtumba Pool" onBack={onBack} />
+      <div style={{ display:"flex",background:T.card,borderBottom:`1px solid ${T.border}` }}>
+        {tabs.map(([k,l])=>(
+          <div key={k} onClick={()=>setTab(k)} style={{ flex:1,textAlign:"center",padding:"12px 4px",fontSize:13,fontWeight:700,cursor:"pointer",color:tab===k?T.primary:T.textMuted,borderBottom:tab===k?`3px solid ${T.primary}`:"3px solid transparent" }}>{l}</div>
+        ))}
+      </div>
+      <div style={{ padding:16 }}>
+        {loading ? <ChatSkeleton count={3} /> : err ? (
+          <StateMessage icon="⚠️" tone="error" title="Mtumba Pool did not load" text={err} actionLabel="Try again" onAction={()=>{ setLoading(true); load(); }} />
+        ) : tab==="browse" ? (
+          <>
+            <div style={{ background:T.primarySoft,borderRadius:14,padding:"12px 14px",fontSize:13,color:T.textMid,lineHeight:1.5,marginBottom:12 }}>
+              <b style={{ color:T.text }}>Buy bales together.</b> Join a pool, and when it is full the organizer buys in bulk. You pay the organizer directly. KaziApa never holds your money.
+            </div>
+            <input value={q} onChange={e=>setQ(e.target.value)} placeholder="What bale do you need? e.g. chupi, shirts za boys" style={{ ...poolInput,marginBottom:10 }} />
+            {(matches.length>0 || catId) && (
+              <div style={{ display:"flex",gap:6,flexWrap:"wrap",marginBottom:12 }}>
+                {catId && <span onClick={()=>setCatId("")} style={{ ...poolSmallBtn(T.primary,"#fff"),cursor:"pointer" }}>{(catById[catId]||{}).name} ✕</span>}
+                {matches.filter(c=>c.id!==catId).map(c=>(
+                  <span key={c.id} onClick={()=>{ setCatId(c.id); setQ(""); }} style={{ ...poolSmallBtn(T.primarySoft,T.primary),cursor:"pointer" }}>{c.name}</span>
+                ))}
+              </div>
+            )}
+            {browsePools.length===0 ? (
+              catId ? (
+                <StateMessage icon="🧺" title="No pool for this bale yet" text="Tell the organizers you want it. When enough people ask, a pool opens." actionLabel="I want this bale" onAction={wantIt} />
+              ) : (
+                <StateMessage icon="🧺" title="No pools open right now" text="Search for the bale you need and tell organizers you want it. New pools open when enough traders ask." />
+              )
+            ) : browsePools.map(p=>(
+              <PoolCard key={p.id} pool={p} cat={catById[p.category_id]} mineRow={myRowByPool[p.id]} onOpen={()=>setJoinPool(p)} />
+            ))}
+            <div style={{ fontSize:11,color:T.textMuted,textAlign:"center",marginTop:14,lineHeight:1.5 }}>Broker or wholesaler? Email hello@kaziapa.co.ke to run pools on KaziApa.</div>
+          </>
+        ) : tab==="mine" ? (
+          myRows.length===0 ? (
+            <StateMessage icon="📦" title="You have not joined a pool" text="Open the Pools tab, pick a pool and join with the number of bales you need." actionLabel="Browse pools" onAction={()=>setTab("browse")} />
+          ) : myRows.filter(r=>poolById[r.pool_id]).map(r=>(
+            <PoolMineCard key={r.id} row={r} pool={poolById[r.pool_id]} phone={phone} name={name} onChat={onChat} reload={load} showToast={showToast} />
+          ))
+        ) : (
+          <>
+            <Btn onClick={()=>setNewPool({ cat:"" })} style={{ marginBottom:14 }}>+ New pool</Btn>
+            {demand.length>0 && (
+              <div style={{ marginBottom:16 }}>
+                <div style={{ fontWeight:800,fontSize:14,color:T.text,marginBottom:8 }}>What traders are asking for</div>
+                {[...demand].sort((a,b)=>b.bales-a.bales).map(d=>(
+                  <div key={d.category_id} style={{ display:"flex",alignItems:"center",gap:8,background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:"10px 12px",marginBottom:6 }}>
+                    <div style={{ flex:1,minWidth:0 }}>
+                      <div style={{ fontSize:13,fontWeight:700,color:T.text }}>{(catById[d.category_id]||{}).name||"Category"}</div>
+                      <div style={{ fontSize:11,color:T.textMuted }}>{d.people} trader{Number(d.people)===1?"":"s"} · {d.bales} bale{Number(d.bales)===1?"":"s"}</div>
+                    </div>
+                    <button onClick={()=>setNewPool({ cat:d.category_id })} style={poolSmallBtn(T.primarySoft,T.primary)}>Open a pool</button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div style={{ fontWeight:800,fontSize:14,color:T.text,marginBottom:8 }}>Your pools</div>
+            {myOrgPools.length===0 ? (
+              <StateMessage icon="🧺" title="You have no pools yet" text="Create a pool for a bale category, set your price and deadline, and traders can join." />
+            ) : myOrgPools.map(p=>(
+              <PoolCard key={p.id} pool={p} cat={catById[p.category_id]} onOpen={()=>setManagePool(p.id)} />
+            ))}
+          </>
+        )}
+      </div>
+      {joinPool && <PoolJoinSheet pool={joinPool} cat={catById[joinPool.category_id]} mineRow={myRowByPool[joinPool.id]} phone={phone} name={name} showToast={showToast}
+        onClose={()=>setJoinPool(null)} onDone={()=>{ setJoinPool(null); setTab("mine"); load(); }} />}
+      {newPool && <PoolNewSheet cats={cats} startCat={newPool.cat} defaultName={orgName||name} phone={phone} showToast={showToast}
+        onClose={()=>setNewPool(null)} onDone={()=>{ setNewPool(null); load(); }} />}
+      {mgPool && <PoolManageSheet pool={mgPool} cat={catById[mgPool.category_id]} members={members.filter(m=>m.pool_id===mgPool.id)} phone={phone} name={name}
+        onChat={onChat} onClose={()=>setManagePool(null)} reload={load} showToast={showToast} />}
     </div>
   );
 }
