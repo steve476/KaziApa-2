@@ -579,7 +579,7 @@ function MarketPicker({ marketId, marketName, onPick, label="Tag to a Market (op
       {open && results.length>0 && (
         <div style={{ position:"absolute",top:"100%",left:0,right:0,background:T.card,border:`1px solid ${T.border}`,borderRadius:11,marginTop:4,zIndex:20,maxHeight:200,overflowY:"auto" }}>
           {results.map(m=>(
-            <div key={m.id} onClick={()=>{ onPick(m.id,m.name); setQ(m.name); setOpen(false); }} style={{ padding:"10px 13px",borderBottom:`1px solid ${T.border}`,cursor:"pointer",fontSize:13 }}>
+            <div key={m.id} onClick={()=>{ onPick(m.id,m.name,m); setQ(m.name); setOpen(false); }} style={{ padding:"10px 13px",borderBottom:`1px solid ${T.border}`,cursor:"pointer",fontSize:13 }}>
               {m.name} <span style={{ color:T.textMuted,fontSize:11 }}>{m.type==="hood" ? `— 🏘️ ${(m.level||"").toLowerCase()}, ${m.county||""}` : `— ${m.town||m.county||""}`}</span>
             </div>
           ))}
@@ -8143,6 +8143,7 @@ const POOL_PAY_METHODS = { till:"Buy Goods Till", paybill:"Paybill", pochi:"Poch
 const poolD9 = (x)=>String(x||"").replace(/\D/g,"").slice(-9);
 const poolMoney = (n)=>"KSh "+Number(n||0).toLocaleString("en-KE");
 const poolNum = (v)=>parseInt(String(v||"").replace(/\D/g,""),10)||0;
+const poolPlace = (m)=>String((m.name||"")+(m.town?", "+m.town:(m.county?", "+m.county:""))).slice(0,80);
 function poolDaysLeft(d) {
   const n = Math.ceil((new Date(d)-Date.now())/86400000);
   if(isNaN(n)) return "";
@@ -8237,20 +8238,23 @@ function PoolCard({ pool, cat, mineRow, onOpen }) {
 
 function PoolJoinSheet({ pool, cat, mineRow, phone, name, onClose, onDone, showToast }) {
   const [qty, setQty] = useState("1");
-  const [market, setMarket] = useState("");
+  const [mkId, setMkId] = useState(null);
+  const [mkPlace, setMkPlace] = useState("");
+  const [mkCustom, setMkCustom] = useState("");
   const [stage, setStage] = useState("");
   const [specs, setSpecs] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const q = poolNum(qty);
+  const market = mkId ? mkPlace : mkCustom.trim();
   const joined = mineRow && mineRow.status!=="cancelled" && mineRow.status!=="refunded";
   async function join() {
     if(busy) return;
     if(q<1 || q>100) { setMsg("Enter how many bales you want (1 to 100)."); return; }
-    if(market.trim().length<2) { setMsg("Tell us your trading market or town."); return; }
+    if(market.length<2) { setMsg("Choose your market or area, or type it if it is not listed."); return; }
     if(stage.trim().length<2) { setMsg("Tell us where you will collect (stage or town)."); return; }
     setBusy(true); setMsg("");
-    const { error } = await sb.from("pool_members").insert({ pool_id:pool.id, member_phone:phone, member_name:name, qty:q, specs:specs.trim()||null, market_text:market.trim(), stage:stage.trim() });
+    const { error } = await sb.from("pool_members").insert({ pool_id:pool.id, member_phone:phone, member_name:name, qty:q, specs:specs.trim()||null, market_text:market.slice(0,80), stage:stage.trim() });
     setBusy(false);
     if(error) { setMsg(poolErr(error)); return; }
     poolNotify(pool.organizer_phone, name, `🧺 ${name} joined "${pool.title}" for ${q} bale${q===1?"":"s"}.`);
@@ -8276,7 +8280,8 @@ function PoolJoinSheet({ pool, cat, mineRow, phone, name, onClose, onDone, showT
       ) : (
         <>
           <Field label="How many bales?" value={qty} onChange={v=>setQty(v.replace(/\D/g,"").slice(0,3))} type="tel" placeholder="e.g. 2" />
-          <Field label="Your trading market or town" value={market} onChange={setMarket} placeholder="e.g. Kibuye, Kisumu" />
+          <MarketPicker marketId={mkId} marketName={mkPlace} label="Your market or area" onPick={(id,name,m)=>{ setMkId(id); setMkPlace(id?poolPlace(m||{ name }):""); if(id && !stage.trim()) setStage(name); }} />
+          {!mkId && <Field label="Market not in the list? Type it here" value={mkCustom} onChange={v=>setMkCustom(v.slice(0,80))} placeholder="e.g. Kibuye, Kisumu" />}
           <Field label="Where will you collect?" value={stage} onChange={setStage} placeholder="e.g. Kibuye stage" />
           <Field label="Size, grade or other details (optional)" value={specs} onChange={setSpecs} placeholder="e.g. sizes 4–12, plain only" rows={2} />
           <div style={{ fontSize:12,color:T.textMuted,marginBottom:10,lineHeight:1.5 }}>
@@ -8340,7 +8345,7 @@ function PoolMineCard({ row, pool, phone, name, onChat, reload, showToast }) {
       {open && (
         <div style={{ marginTop:12,borderTop:`1px solid ${T.border}`,paddingTop:12 }}>
           {row.specs && <div style={{ fontSize:12,color:T.textMid,marginBottom:6 }}>Details: {row.specs}</div>}
-          <div style={{ fontSize:12,color:T.textMid,marginBottom:10 }}>Collect at: {row.stage||"—"}</div>
+          <div style={{ fontSize:12,color:T.textMid,marginBottom:10 }}>Market: {row.market_text||"—"} · Collect at: {row.stage||"—"}</div>
           {row.status==="joined" && pool.status==="open" && <div style={{ fontSize:13,color:T.textMid,marginBottom:10,lineHeight:1.5 }}>Waiting for the pool to fill. The organizer will open payments when the price is final.</div>}
           {row.status==="joined" && pool.status==="collecting" && <div style={{ fontSize:13,color:T.textMid,marginBottom:10 }}>Payments are open. Pay the organizer below, then send the M-Pesa code.</div>}
           {row.status==="paid_submitted" && <div style={{ fontSize:13,color:T.textMid,marginBottom:10 }}>Code {row.mpesa_code} sent. Waiting for the organizer to confirm.</div>}
@@ -8588,6 +8593,8 @@ function PoolManageSheet({ pool, cat, members, phone, name, onChat, onClose, rel
           </div>
         )}
       </div>
+      {live.length>0 && (()=>{ const by={}; live.forEach(m=>{ const k=m.market_text||"Not given"; by[k]=(by[k]||0)+m.qty; });
+        return <div style={{ fontSize:12,color:T.textMid,marginBottom:10,lineHeight:1.6 }}>By market: {Object.keys(by).map(k=>`${k} (${by[k]})`).join(" · ")}</div>; })()}
       <div style={{ fontWeight:800,fontSize:14,color:T.text,marginBottom:8 }}>Members ({live.length})</div>
       {live.length===0 && <div style={{ fontSize:13,color:T.textMuted,marginBottom:10 }}>Nobody has joined yet.</div>}
       {live.map(m=>{
@@ -8628,6 +8635,43 @@ function PoolManageSheet({ pool, cat, members, phone, name, onChat, onClose, rel
   );
 }
 
+function PoolWantSheet({ want, phone, name, onClose, onDone, showToast }) {
+  const [qty, setQty] = useState("1");
+  const [mkId, setMkId] = useState(null);
+  const [mkPlace, setMkPlace] = useState("");
+  const [mkCustom, setMkCustom] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const market = mkId ? mkPlace : mkCustom.trim();
+  async function save() {
+    if(busy) return;
+    const q = poolNum(qty);
+    if(q<1 || q>100) { setMsg("Enter how many bales you want (1 to 100)."); return; }
+    if(market.length<2) { setMsg("Choose your market or area, or type it if it is not listed."); return; }
+    setBusy(true); setMsg("");
+    const base = { member_phone:phone, member_name:name, qty:q, market_text:market.slice(0,80), note:note.trim()||null };
+    const row = want.cid ? { ...base, category_id:want.cid } : { ...base, item_text:String(want.text).slice(0,80) };
+    const { error } = await sb.from("pool_wants").insert(row);
+    setBusy(false);
+    if(error) { setMsg(poolErr(error)); return; }
+    showToast("Request saved ✅ You can see it under My orders");
+    onDone();
+  }
+  return (
+    <PoolSheetShell title="Request this bale" onClose={onClose}>
+      <div style={{ fontWeight:800,fontSize:16,color:T.primary,marginBottom:6 }}>{want.label}</div>
+      <div style={{ fontSize:12,color:T.textMuted,marginBottom:14,lineHeight:1.5 }}>No pool for this bale yet. Tell us how many bales and where you are. Organizers see how many traders want it, and can open a pool.</div>
+      <Field label="How many bales?" value={qty} onChange={v=>setQty(v.replace(/\D/g,"").slice(0,3))} type="tel" placeholder="e.g. 2" />
+      <MarketPicker marketId={mkId} marketName={mkPlace} label="Your market or area" onPick={(id,n,m)=>{ setMkId(id); setMkPlace(id?poolPlace(m||{ name:n }):""); }} />
+      {!mkId && <Field label="Market not in the list? Type it here" value={mkCustom} onChange={v=>setMkCustom(v.slice(0,80))} placeholder="e.g. Kibuye, Kisumu" />}
+      <Field label="Size, grade or other details (optional)" value={note} onChange={v=>setNote(v.slice(0,200))} placeholder="e.g. sizes S to L, plain colours" rows={2} />
+      {msg && <div role="alert" style={{ color:T.coral,fontSize:13,fontWeight:600,marginBottom:10 }}>{msg}</div>}
+      <Btn onClick={save} disabled={busy}>{busy?"Saving…":"Save request"}</Btn>
+    </PoolSheetShell>
+  );
+}
+
 function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
   const [tab, setTab] = useState("browse");
   const [cats, setCats] = useState([]);
@@ -8644,6 +8688,7 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
   const [joinPool, setJoinPool] = useState(null);
   const [managePool, setManagePool] = useState(null);
   const [newPool, setNewPool] = useState(null);
+  const [wantFor, setWantFor] = useState(null);
   const me = poolD9(phone);
   const name = userName || "Trader";
 
@@ -8654,7 +8699,7 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
       sb.from("pools").select("*").order("created_at",{ ascending:false }).limit(200),
       sb.from("pool_members").select("*").order("created_at",{ ascending:false }).limit(400),
       sb.from("pool_organizers").select("phone,display_name").limit(1),
-      sb.from("pool_wants").select("id,category_id,item_text,qty,created_at").order("created_at",{ ascending:false }),
+      sb.from("pool_wants").select("id,category_id,item_text,qty,market_text,created_at").order("created_at",{ ascending:false }),
     ]);
     if(c.error || p.error || m.error) { setErr("Could not load Mtumba Pool. Check your connection and try again."); setLoading(false); return; }
     setCats(c.data||[]); setPools(p.data||[]); setMembers(m.data||[]); setWants(w.data||[]);
@@ -8684,19 +8729,10 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
     return true;
   });
 
-  async function wantItem(cid, text) {
-    const label = cid ? (catById[cid]||{}).name : text;
+  function wantItem(cid, text) {
     const dup = cid ? wants.some(w=>w.category_id===cid) : wants.some(w=>String(w.item_text||"").toLowerCase()===String(text).toLowerCase());
     if(dup) { showToast("You already asked for this bale. See My orders."); setTab("mine"); return; }
-    const n = await askPrompt(`How many bales of ${label} do you want?`, { okLabel:"Save request" });
-    if(n===null) return;
-    const qty = Math.min(100, Math.max(1, poolNum(n)||1));
-    const row = cid ? { member_phone:phone, member_name:name, category_id:cid, qty }
-                    : { member_phone:phone, member_name:name, item_text:String(text).slice(0,80), qty };
-    const { error } = await sb.from("pool_wants").insert(row);
-    if(error) { showToast(poolErr(error),"error"); return; }
-    showToast("Request saved ✅ You can see it under My orders");
-    setQ(""); setCatId(""); setTab("mine"); load();
+    setWantFor({ cid, text, label: cid ? (catById[cid]||{}).name : text });
   }
   async function removeWant(w) {
     const ok = await askConfirm("Remove this request?", { okLabel:"Remove" });
@@ -8769,7 +8805,7 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
                         <div style={{ display:"flex",gap:8,alignItems:"flex-start" }}>
                           <div style={{ flex:1,minWidth:0 }}>
                             <div style={{ fontWeight:700,fontSize:14,color:T.text }}>{nm}</div>
-                            <div style={{ fontSize:12,color:T.textMuted,marginTop:2 }}>{w.qty} bale{w.qty===1?"":"s"} · asked {new Date(w.created_at).toLocaleDateString("en-KE",{ day:"numeric",month:"short" })}</div>
+                            <div style={{ fontSize:12,color:T.textMuted,marginTop:2 }}>{w.qty} bale{w.qty===1?"":"s"}{w.market_text?" · "+w.market_text:""} · asked {new Date(w.created_at).toLocaleDateString("en-KE",{ day:"numeric",month:"short" })}</div>
                           </div>
                           <PoolChip st={openPool?POOL_ST.collecting:POOL_MEM_ST.joined} />
                         </div>
@@ -8799,7 +8835,7 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
                   <div key={d.category_id||("t:"+d.item_text)} style={{ display:"flex",alignItems:"center",gap:8,background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:"10px 12px",marginBottom:6 }}>
                     <div style={{ flex:1,minWidth:0 }}>
                       <div style={{ fontSize:13,fontWeight:700,color:T.text }}>{d.category_id ? ((catById[d.category_id]||{}).name||"Category") : d.item_text}</div>
-                      <div style={{ fontSize:11,color:T.textMuted }}>{d.people} trader{Number(d.people)===1?"":"s"} · {d.bales} bale{Number(d.bales)===1?"":"s"}</div>
+                      <div style={{ fontSize:11,color:T.textMuted }}>{d.people} trader{Number(d.people)===1?"":"s"} · {d.bales} bale{Number(d.bales)===1?"":"s"}{d.top_market?" · mostly "+d.top_market:""}</div>
                     </div>
                     <button onClick={()=>setNewPool({ cat:d.category_id || ((cats.find(c=>String(c.name).startsWith("Other ("))||{}).id||""), title:d.category_id?"":(d.item_text||"") })} style={poolSmallBtn(T.primarySoft,T.primary)}>Open a pool</button>
                   </div>
@@ -8817,6 +8853,8 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
       </div>
       {joinPool && <PoolJoinSheet pool={joinPool} cat={catById[joinPool.category_id]} mineRow={myRowByPool[joinPool.id]} phone={phone} name={name} showToast={showToast}
         onClose={()=>setJoinPool(null)} onDone={()=>{ setJoinPool(null); setTab("mine"); load(); }} />}
+      {wantFor && <PoolWantSheet want={wantFor} phone={phone} name={name} showToast={showToast}
+        onClose={()=>setWantFor(null)} onDone={()=>{ setWantFor(null); setQ(""); setCatId(""); setTab("mine"); load(); }} />}
       {newPool && <PoolNewSheet cats={cats} startCat={newPool.cat} startTitle={newPool.title} defaultName={orgName||name} phone={phone} showToast={showToast}
         onClose={()=>setNewPool(null)} onDone={()=>{ setNewPool(null); load(); }} />}
       {mgPool && <PoolManageSheet pool={mgPool} cat={catById[mgPool.category_id]} members={members.filter(m=>m.pool_id===mgPool.id)} phone={phone} name={name}
