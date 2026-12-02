@@ -1332,7 +1332,7 @@ export default function KaziApa() {
     document.addEventListener("visibilitychange", onVis);
     return ()=>document.removeEventListener("visibilitychange", onVis);
   },[authStep]);
-  const SAFE_SCREENS = ["home","browse","requests","post","profile","chats","kiosk","kiosks","myListings","guidelines","privacy","terms","about","admin","housing","orders","nitume","market","pool"];
+  const SAFE_SCREENS = ["home","browse","requests","post","profile","chats","kiosk","kiosks","myListings","guidelines","privacy","terms","about","admin","housing","orders","nitume","market","pool","mtumba","baleprices"];
   // Note: "marketProfile" is intentionally NOT in SAFE_SCREENS — it depends on
   // activeMarket, which isn't safe to restore blindly after a raw page refresh.
   // Note: "rentTracker" is intentionally NOT in SAFE_SCREENS — like "chat" and
@@ -2582,6 +2582,7 @@ export default function KaziApa() {
                   else if(cat.id==="fundi") { nav("fundi","browse"); }
                   else if(cat.id==="shamba") { nav("shamba","browse"); }
                   else if(cat.id==="usafiri") { nav("usafiri","browse"); }
+                  else if(cat.id==="mitumba") { nav("mtumba","browse"); }
                   else { setCatFilter(cat.id); nav("browse","browse"); setBrowseTab("listings"); }
                 }} />
               ))}
@@ -2870,7 +2871,17 @@ export default function KaziApa() {
       {/* MTUMBA POOL */}
       {screen==="pool" && (
         <MtumbaPoolScreen phone={phone} userName={userName} showToast={showToast}
-          onBack={()=>nav("home","home")}
+          onBack={()=>nav("mtumba","browse")}
+          onChat={(t)=>{ setActiveThread(t); nav("thread","profile"); }} />
+      )}
+
+      {/* MTUMBA HUB + BALE PRICES */}
+      {screen==="mtumba" && (
+        <MtumbaHubScreen nav={nav} setCatFilter={setCatFilter} setBrowseTab={setBrowseTab} onBack={()=>nav("home","home")} />
+      )}
+      {screen==="baleprices" && (
+        <BaleOffersScreen phone={phone} userName={userName} showToast={showToast}
+          onBack={()=>nav("mtumba","browse")} onOpenKiosk={()=>nav("kiosk","profile")}
           onChat={(t)=>{ setActiveThread(t); nav("thread","profile"); }} />
       )}
 
@@ -8859,6 +8870,366 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
         onClose={()=>setNewPool(null)} onDone={()=>{ setNewPool(null); load(); }} />}
       {mgPool && <PoolManageSheet pool={mgPool} cat={catById[mgPool.category_id]} members={members.filter(m=>m.pool_id===mgPool.id)} phone={phone} name={name}
         onChat={onChat} onClose={()=>setManagePool(null)} reload={load} showToast={showToast} />}
+    </div>
+  );
+}
+
+// ─── MTUMBA HUB + BALE PRICES ────────────────────────────────────────────────
+// Wholesalers and brokers post their bale prices; buyers compare, lowest first.
+// Prices expire after 7 days unless the seller confirms them. Payment is always outside KaziApa.
+const BALE_FRESH_DAYS = 7;
+const BALE_ORIGINS = ["UK","USA","Canada","Europe","China","Korea","Other"];
+const BALE_REASONS = [["price_not_honoured","Price not honoured at the shop"],["scam","Looks like a scam"],["wrong_info","Wrong information"],["other","Other"]];
+function baleAge(iso) {
+  const d = Math.floor((Date.now()-new Date(iso))/86400000);
+  return d<=0 ? "today" : d===1 ? "yesterday" : d+" days ago";
+}
+const baleStale = (iso)=>(Date.now()-new Date(iso))/86400000 >= BALE_FRESH_DAYS;
+function baleMatchCats(cats, q) {
+  const qn = String(q||"").trim().toLowerCase();
+  if(qn.length<2) return [];
+  return cats.filter(c=>{
+    const hay = (c.name+" "+(c.synonyms||[]).join(" ")).toLowerCase();
+    return qn.split(/\s+/).every(w=>hay.includes(w)) || (c.synonyms||[]).some(s=>qn.includes(String(s).toLowerCase()));
+  });
+}
+
+function MtumbaHubScreen({ nav, setCatFilter, setBrowseTab, onBack }) {
+  const tiles = [
+    { icon:"💰", title:"Bale Prices", sub:"Compare wholesaler and broker prices, lowest first.", go:()=>nav("baleprices","browse"), hot:true },
+    { icon:"🧺", title:"Mtumba Pool", sub:"Join other traders and buy bales together.", go:()=>nav("pool","browse") },
+    { icon:"👕", title:"Retail Stock", sub:"Shirts, trousers and more, by piece or bundle.", go:()=>{ setCatFilter("mitumba"); nav("browse","browse"); setBrowseTab("listings"); } },
+    { icon:"🙋", title:"Wanted", sub:"Post what you need and sellers reply.", go:()=>nav("requests","requests") },
+    { icon:"🏪", title:"Find sellers", sub:"See their track record before you buy.", go:()=>nav("kiosks","browse") },
+  ];
+  return (
+    <div>
+      <BackHeader title="Mtumba" onBack={onBack} />
+      <div style={{ padding:16 }}>
+        <div style={{ background:T.primarySoft,borderRadius:14,padding:"12px 14px",fontSize:13,color:T.textMid,lineHeight:1.55,marginBottom:14 }}>
+          <b style={{ color:T.text }}>Know the price before you pay.</b> Compare bale prices, buy together, and check sellers. KaziApa never holds your money. You pay sellers directly.
+        </div>
+        {tiles.map(t=>(
+          <div key={t.title} onClick={t.go} role="button" style={{ display:"flex",alignItems:"center",gap:12,background:T.card,border:t.hot?`2px solid ${T.primary}`:`1px solid ${T.border}`,borderRadius:16,padding:"14px 14px",marginBottom:10,cursor:"pointer" }}>
+            <div style={{ fontSize:30,width:46,textAlign:"center" }}>{t.icon}</div>
+            <div style={{ flex:1,minWidth:0 }}>
+              <div style={{ fontWeight:800,fontSize:15,color:T.text }}>{t.title}</div>
+              <div style={{ fontSize:12,color:T.textMuted,marginTop:2,lineHeight:1.4 }}>{t.sub}</div>
+            </div>
+            <span style={{ color:T.textMuted,display:"flex" }}><Icon n="chevron" s={18} /></span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function BaleOfferCard({ offer, lowest, own, onChat, onReport }) {
+  const diff = offer.price - lowest;
+  const old = baleStale(offer.price_updated_at) || (Date.now()-new Date(offer.price_updated_at))/86400000 >= BALE_FRESH_DAYS-2;
+  return (
+    <div style={{ background:T.card,borderRadius:16,padding:14,marginBottom:10,border:`1px solid ${T.border}`,opacity:offer.in_stock?1:0.7 }}>
+      <div style={{ display:"flex",alignItems:"flex-start",gap:8 }}>
+        <div style={{ flex:1,minWidth:0 }}>
+          <div style={{ display:"flex",alignItems:"baseline",gap:6 }}>
+            <div style={{ fontWeight:800,fontSize:22,color:T.primary }}>{poolMoney(offer.price)}</div>
+            <div style={{ fontSize:12,color:T.textMuted }}>per bale</div>
+          </div>
+          <div style={{ marginTop:4 }}>
+            {diff===0
+              ? <PoolChip st={{ l:"Lowest price", c:T.success, bg:T.successSoft }} />
+              : <span style={{ fontSize:11,color:T.textMuted }}>{"+"+poolMoney(diff)} above the lowest</span>}
+          </div>
+        </div>
+        <PoolChip st={offer.in_stock ? { l:offer.seller_role==="wholesaler"?"Wholesaler":"Broker", c:T.primary, bg:T.primarySoft } : { l:"Out of stock", c:T.coral, bg:T.coralSoft }} />
+      </div>
+      <div style={{ fontSize:13,color:T.text,marginTop:10,fontWeight:700 }}>{offer.seller_name}</div>
+      <KioskLink phone={offer.seller_phone} />
+      <div style={{ fontSize:12,color:T.textMid,marginTop:8,lineHeight:1.6 }}>
+        {[offer.grade, offer.origin, offer.weight_kg?offer.weight_kg+" kg":null].filter(Boolean).join(" · ") || "Details not given"}<br />
+        Minimum {offer.min_qty} bale{offer.min_qty===1?"":"s"} · 📍 {offer.market_text}
+        {offer.delivery_note && <><br />🚚 {offer.delivery_note}</>}
+      </div>
+      <div style={{ fontSize:11,marginTop:8,color:old?T.accentDark:T.textMuted,fontWeight:old?700:400 }}>Price confirmed {baleAge(offer.price_updated_at)}</div>
+      {!own && (
+        <div style={{ display:"flex",gap:8,marginTop:10 }}>
+          <button onClick={onChat} style={poolSmallBtn(T.primary,"#fff")}>💬 Ask seller</button>
+          <button onClick={onReport} style={poolSmallBtn(T.surface,T.textMid)}>⚑ Report</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BalePostSheet({ cats, kioskName, phone, onClose, onDone, showToast }) {
+  const [catId, setCatId] = useState("");
+  const [role, setRole] = useState("broker");
+  const [grade, setGrade] = useState("");
+  const [origin, setOrigin] = useState("UK");
+  const [weight, setWeight] = useState("");
+  const [price, setPrice] = useState("");
+  const [minQty, setMinQty] = useState("1");
+  const [mkId, setMkId] = useState(null);
+  const [mkPlace, setMkPlace] = useState("");
+  const [mkCustom, setMkCustom] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const market = mkId ? mkPlace : mkCustom.trim();
+  async function save() {
+    if(busy) return;
+    if(!catId) { setMsg("Choose the bale category."); return; }
+    const p = poolNum(price);
+    if(p<500 || p>300000) { setMsg("Enter the price per bale in KSh."); return; }
+    if(market.length<2) { setMsg("Choose where buyers collect, or type it if it is not listed."); return; }
+    setBusy(true); setMsg("");
+    const row = { seller_phone:phone, seller_name:kioskName, seller_role:role, category_id:catId,
+      grade:grade.trim()||null, origin, weight_kg:poolNum(weight)||null, price:p,
+      min_qty:Math.max(1, poolNum(minQty)||1), market_text:market.slice(0,80), delivery_note:note.trim()||null };
+    const { error } = await sb.from("bale_offers").insert(row);
+    setBusy(false);
+    if(error) { setMsg(poolErr(error)); return; }
+    showToast("Price posted ✅ It stays live for 7 days. Tap “Still valid” to keep it.");
+    onDone();
+  }
+  return (
+    <PoolSheetShell title="Post a bale price" onClose={onClose}>
+      <div style={{ fontSize:12,color:T.textMuted,marginBottom:12,lineHeight:1.5 }}>Posting as <b style={{ color:T.text }}>{kioskName}</b>. Buyers see your kiosk and track record. Report a false price and it is hidden after 3 reports.</div>
+      <div style={{ marginBottom:14 }}>
+        <label style={{ fontSize:12,fontWeight:700,color:T.text,display:"block",marginBottom:7 }}>Bale category</label>
+        <select value={catId} onChange={e=>setCatId(e.target.value)} style={poolInput}>
+          <option value="">Choose…</option>
+          {cats.map(c=><option key={c.id} value={c.id}>{c.grp} · {c.name}</option>)}
+        </select>
+      </div>
+      <div style={{ display:"flex",gap:10 }}>
+        <div style={{ flex:1,marginBottom:14 }}>
+          <label style={{ fontSize:12,fontWeight:700,color:T.text,display:"block",marginBottom:7 }}>You are a</label>
+          <select value={role} onChange={e=>setRole(e.target.value)} style={poolInput}>
+            <option value="broker">Broker</option>
+            <option value="wholesaler">Wholesaler</option>
+          </select>
+        </div>
+        <div style={{ flex:1,marginBottom:14 }}>
+          <label style={{ fontSize:12,fontWeight:700,color:T.text,display:"block",marginBottom:7 }}>Origin</label>
+          <select value={origin} onChange={e=>setOrigin(e.target.value)} style={poolInput}>
+            {BALE_ORIGINS.map(o=><option key={o} value={o}>{o}</option>)}
+          </select>
+        </div>
+      </div>
+      <Field label="Grade or quality" value={grade} onChange={v=>setGrade(v.slice(0,60))} placeholder="e.g. Grade A, cream" />
+      <Field label="Price per bale (KSh)" value={price} onChange={v=>setPrice(v.replace(/\D/g,"").slice(0,6))} type="tel" placeholder="e.g. 17000" />
+      <div style={{ display:"flex",gap:10 }}>
+        <div style={{ flex:1 }}><Field label="Weight in kg (optional)" value={weight} onChange={v=>setWeight(v.replace(/\D/g,"").slice(0,3))} type="tel" placeholder="e.g. 45" /></div>
+        <div style={{ flex:1 }}><Field label="Minimum bales" value={minQty} onChange={v=>setMinQty(v.replace(/\D/g,"").slice(0,4))} type="tel" placeholder="1" /></div>
+      </div>
+      <MarketPicker marketId={mkId} marketName={mkPlace} label="Where do buyers collect?" onPick={(id,name,m)=>{ setMkId(id); setMkPlace(id?poolPlace(m||{ name }):""); }} />
+      {!mkId && <Field label="Market not in the list? Type it here" value={mkCustom} onChange={v=>setMkCustom(v.slice(0,80))} placeholder="e.g. Gikomba, Nairobi" />}
+      <Field label="Delivery note (optional)" value={note} onChange={v=>setNote(v.slice(0,200))} placeholder="e.g. We deliver to Kibuye stage, KSh 100 stage fee" rows={2} />
+      {msg && <div role="alert" style={{ color:T.coral,fontSize:13,fontWeight:600,marginBottom:10 }}>{msg}</div>}
+      <Btn onClick={save} disabled={busy}>{busy?"Posting…":"Post price"}</Btn>
+    </PoolSheetShell>
+  );
+}
+
+function BaleReportSheet({ offer, phone, onClose, onDone, showToast }) {
+  const [reason, setReason] = useState("price_not_honoured");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  async function send() {
+    if(busy) return;
+    setBusy(true); setMsg("");
+    const { error } = await sb.from("bale_offer_reports").insert({ offer_id:offer.id, reporter_phone:phone, reason, note:note.trim()||null });
+    setBusy(false);
+    if(error) { setMsg(/duplicate|23505|bale_offer_reports_one/i.test(String(error.message)+String(error.code)) ? "You already reported this price." : poolErr(error)); return; }
+    showToast("Thanks. A price is hidden after 3 reports.");
+    onDone();
+  }
+  return (
+    <PoolSheetShell title="Report this price" onClose={onClose}>
+      <div style={{ fontSize:13,color:T.textMid,marginBottom:12 }}>{offer.seller_name} · {poolMoney(offer.price)} per bale</div>
+      <div style={{ marginBottom:14 }}>
+        <label style={{ fontSize:12,fontWeight:700,color:T.text,display:"block",marginBottom:7 }}>What is wrong?</label>
+        <select value={reason} onChange={e=>setReason(e.target.value)} style={poolInput}>
+          {BALE_REASONS.map(([k,l])=><option key={k} value={k}>{l}</option>)}
+        </select>
+      </div>
+      <Field label="Details (optional)" value={note} onChange={v=>setNote(v.slice(0,200))} placeholder="e.g. They asked for KSh 18,500 when I arrived" rows={3} />
+      {msg && <div role="alert" style={{ color:T.coral,fontSize:13,fontWeight:600,marginBottom:10 }}>{msg}</div>}
+      <Btn onClick={send} disabled={busy}>{busy?"Sending…":"Send report"}</Btn>
+    </PoolSheetShell>
+  );
+}
+
+function BaleOffersScreen({ phone, userName, showToast, onBack, onChat, onOpenKiosk }) {
+  const [tab, setTab] = useState("prices");
+  const [cats, setCats] = useState([]);
+  const [offers, setOffers] = useState([]);
+  const [mine, setMine] = useState([]);
+  const [kioskName, setKioskName] = useState(undefined);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+  const [q, setQ] = useState("");
+  const [catId, setCatId] = useState("");
+  const [onlyStock, setOnlyStock] = useState(false);
+  const [mkFilter, setMkFilter] = useState("");
+  const [postOpen, setPostOpen] = useState(false);
+  const [reportFor, setReportFor] = useState(null);
+  const name = userName || "Buyer";
+
+  async function load() {
+    setErr("");
+    const cut = new Date(Date.now()-BALE_FRESH_DAYS*86400000).toISOString();
+    const [c,o,m,k] = await Promise.all([
+      sb.from("bale_categories").select("id,name,grp,synonyms").order("sort"),
+      sb.from("bale_offers").select("*").eq("status","active").gte("price_updated_at",cut).order("price",{ ascending:true }).limit(600),
+      sb.from("bale_offers").select("*").eq("seller_phone",phone).order("created_at",{ ascending:false }).limit(100),
+      sb.rpc("bale_my_kiosk"),
+    ]);
+    if(c.error || o.error) { setErr("Could not load bale prices. Check your connection and try again."); setLoading(false); return; }
+    setCats(c.data||[]); setOffers(o.data||[]); setMine(m.data||[]);
+    setKioskName(k.error ? null : (k.data||null));
+    setLoading(false);
+  }
+  useEffect(()=>{ load(); },[]);
+
+  const catById = {}; cats.forEach(c=>{ catById[c.id]=c; });
+  const stats = {};
+  offers.forEach(o=>{ const s = stats[o.category_id] || (stats[o.category_id]={ n:0, min:Infinity, max:0, sum:0 }); s.n++; s.min=Math.min(s.min,o.price); s.max=Math.max(s.max,o.price); s.sum+=o.price; });
+  const matches = baleMatchCats(cats, q);
+  const listCats = (matches.length>0 || q.trim().length>=2 ? matches : cats.filter(c=>stats[c.id])).slice().sort((a,b)=>((stats[b.id]||{}).n||0)-((stats[a.id]||{}).n||0));
+  const catOffers = catId ? offers.filter(o=>o.category_id===catId && (!onlyStock||o.in_stock) && (!mkFilter.trim()||String(o.market_text).toLowerCase().includes(mkFilter.trim().toLowerCase()))).sort((a,b)=>a.price-b.price) : [];
+  const lowest = catOffers.length ? Math.min(...catOffers.map(o=>o.price)) : 0;
+  const highest = catOffers.length ? Math.max(...catOffers.map(o=>o.price)) : 0;
+  const avg = catOffers.length ? Math.round(catOffers.reduce((s,o)=>s+o.price,0)/catOffers.length) : 0;
+
+  const chatFor = (o)=>onChat({ listing_id:`bale-${o.id}`, listing_title:`Bale: ${(catById[o.category_id]||{}).name||"bale"} ${poolMoney(o.price)}`.slice(0,60), buyer_phone:phone, buyer_name:name, seller_phone:o.seller_phone, seller_name:o.seller_name });
+
+  async function touch(o) {
+    const { error } = await sb.rpc("bale_offer_touch", { p_id:o.id });
+    if(error) { showToast(poolErr(error),"error"); return; }
+    showToast("Price confirmed for 7 more days ✅"); load();
+  }
+  async function changePrice(o) {
+    const v = await askPrompt("New price per bale (KSh)", { okLabel:"Save price" });
+    if(v===null) return;
+    const p = poolNum(v);
+    if(p<500 || p>300000) { showToast("Enter a price between 500 and 300,000","error"); return; }
+    const { error } = await sb.from("bale_offers").update({ price:p }).eq("id",o.id);
+    if(error) { showToast(poolErr(error),"error"); return; }
+    showToast("Price updated ✅"); load();
+  }
+  async function toggleStock(o) {
+    const { error } = await sb.from("bale_offers").update({ in_stock:!o.in_stock }).eq("id",o.id);
+    if(error) { showToast(poolErr(error),"error"); return; }
+    load();
+  }
+  async function remove(o) {
+    const ok = await askConfirm("Delete this price?", { okLabel:"Delete" });
+    if(!ok) return;
+    const { error } = await sb.from("bale_offers").delete().eq("id",o.id);
+    if(error) { showToast(poolErr(error),"error"); return; }
+    showToast("Price deleted"); load();
+  }
+
+  return (
+    <div>
+      <BackHeader title="Bale Prices" onBack={catId && tab==="prices" ? ()=>setCatId("") : onBack} />
+      <div style={{ display:"flex",background:T.card,borderBottom:`1px solid ${T.border}` }}>
+        {[["prices","Compare prices"],["mine","My prices"+(mine.length?` (${mine.length})`:"")]].map(([k,l])=>(
+          <div key={k} onClick={()=>setTab(k)} style={{ flex:1,textAlign:"center",padding:"12px 4px",fontSize:13,fontWeight:700,cursor:"pointer",color:tab===k?T.primary:T.textMuted,borderBottom:tab===k?`3px solid ${T.primary}`:"3px solid transparent" }}>{l}</div>
+        ))}
+      </div>
+      <div style={{ padding:16 }}>
+        {loading ? <ChatSkeleton count={3} /> : err ? (
+          <StateMessage icon="⚠️" tone="error" title="Prices did not load" text={err} actionLabel="Try again" onAction={()=>{ setLoading(true); load(); }} />
+        ) : tab==="prices" ? (
+          catId ? (
+            <>
+              <div style={{ fontWeight:800,fontSize:18,color:T.text,marginBottom:2 }}>{(catById[catId]||{}).name}</div>
+              {catOffers.length>0 && (
+                <div style={{ display:"flex",gap:8,margin:"10px 0 12px" }}>
+                  {[["Lowest",lowest,T.success,T.successSoft],["Average",avg,T.text,T.surface],["Highest",highest,T.coral,T.coralSoft]].map(([l,v,c,bg])=>(
+                    <div key={l} style={{ flex:1,background:bg,borderRadius:12,padding:"9px 10px" }}>
+                      <div style={{ fontSize:10,color:T.textMuted }}>{l}</div>
+                      <div style={{ fontWeight:800,fontSize:13,color:c }}>{poolMoney(v)}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div style={{ display:"flex",gap:8,marginBottom:12,alignItems:"center" }}>
+                <input value={mkFilter} onChange={e=>setMkFilter(e.target.value)} placeholder="Filter by market or town" style={{ ...poolInput,flex:1 }} />
+                <span onClick={()=>setOnlyStock(!onlyStock)} style={{ ...poolSmallBtn(onlyStock?T.primary:T.surface,onlyStock?"#fff":T.textMid),cursor:"pointer",whiteSpace:"nowrap" }}>In stock</span>
+              </div>
+              {catOffers.length===0 ? (
+                <StateMessage icon="💰" title="No prices match" text="Try clearing the filters. Sellers must confirm prices every 7 days, so old prices are not shown." />
+              ) : catOffers.map(o=>(
+                <BaleOfferCard key={o.id} offer={o} lowest={lowest} own={poolD9(o.seller_phone)===poolD9(phone)}
+                  onChat={()=>chatFor(o)} onReport={()=>setReportFor(o)} />
+              ))}
+              <div style={{ fontSize:11,color:T.textMuted,textAlign:"center",marginTop:10,lineHeight:1.5 }}>Prices are posted by sellers. KaziApa does not hold money. Pay the seller directly and check the bale before you pay.</div>
+            </>
+          ) : (
+            <>
+              <input value={q} onChange={e=>setQ(e.target.value)} placeholder="Which bale? e.g. chupi, men shirts, crop top" style={{ ...poolInput,marginBottom:12 }} />
+              {listCats.length===0 ? (
+                q.trim().length>=2
+                  ? <StateMessage icon="💰" title="No prices for this yet" text="Try another word. If you sell it, post your price." actionLabel="Post a price" onAction={()=>setTab("mine")} />
+                  : <StateMessage icon="💰" title="No prices posted yet" text="Wholesalers and brokers post their bale prices here so buyers can compare." actionLabel="Post a price" onAction={()=>setTab("mine")} />
+              ) : listCats.map(c=>{
+                const s = stats[c.id];
+                return (
+                  <div key={c.id} onClick={()=>{ setCatId(c.id); setMkFilter(""); setOnlyStock(false); }} role="button" style={{ display:"flex",alignItems:"center",gap:10,background:T.card,border:`1px solid ${T.border}`,borderRadius:14,padding:"12px 14px",marginBottom:8,cursor:"pointer" }}>
+                    <div style={{ flex:1,minWidth:0 }}>
+                      <div style={{ fontWeight:700,fontSize:14,color:T.text }}>{c.name}</div>
+                      <div style={{ fontSize:12,color:T.textMuted,marginTop:2 }}>{s ? `${s.n} price${s.n===1?"":"s"}` : "No prices yet"}</div>
+                    </div>
+                    {s && <div style={{ textAlign:"right" }}><div style={{ fontSize:10,color:T.textMuted }}>from</div><div style={{ fontWeight:800,fontSize:14,color:T.success }}>{poolMoney(s.min)}</div></div>}
+                  </div>
+                );
+              })}
+            </>
+          )
+        ) : (
+          kioskName===null ? (
+            <StateMessage icon="🏪" title="Create your Kiosk first" text="Prices are posted from your Kiosk, so buyers can see your track record before they buy." actionLabel="Open My Kiosk" onAction={onOpenKiosk} />
+          ) : (
+            <>
+              <Btn onClick={()=>setPostOpen(true)} style={{ marginBottom:14 }}>+ Post a bale price</Btn>
+              <div style={{ fontSize:12,color:T.textMuted,marginBottom:12,lineHeight:1.5 }}>A price stays live for 7 days. Tap “Still valid” to keep it, or change it when it moves. Old prices are hidden from buyers.</div>
+              {mine.length===0 ? (
+                <StateMessage icon="💰" title="You have not posted a price" text="Post the bales you sell, with your price. Buyers compare prices and message you." />
+              ) : mine.map(o=>{
+                const stale = baleStale(o.price_updated_at);
+                const chip = o.status==="hidden" ? { l:"Hidden (reports)", c:T.coral, bg:T.coralSoft } : stale ? { l:"Expired. Confirm it", c:T.accentDark, bg:T.accentSoft } : { l:"Live", c:T.success, bg:T.successSoft };
+                return (
+                  <div key={o.id} style={{ background:T.card,border:`1px solid ${T.border}`,borderRadius:14,padding:13,marginBottom:10 }}>
+                    <div style={{ display:"flex",gap:8,alignItems:"flex-start" }}>
+                      <div style={{ flex:1,minWidth:0 }}>
+                        <div style={{ fontWeight:700,fontSize:14,color:T.text }}>{(catById[o.category_id]||{}).name||"Bale"}</div>
+                        <div style={{ fontWeight:800,fontSize:18,color:T.primary,marginTop:2 }}>{poolMoney(o.price)}</div>
+                        <div style={{ fontSize:11,color:T.textMuted,marginTop:2 }}>{o.market_text} · confirmed {baleAge(o.price_updated_at)}{o.report_count?` · ${o.report_count} report${o.report_count===1?"":"s"}`:""}</div>
+                      </div>
+                      <PoolChip st={chip} />
+                    </div>
+                    <div style={{ display:"flex",gap:6,flexWrap:"wrap",marginTop:10 }}>
+                      {o.status==="active" && <button onClick={()=>touch(o)} style={poolSmallBtn(T.success,"#fff")}>Still valid</button>}
+                      <button onClick={()=>changePrice(o)} style={poolSmallBtn(T.primarySoft,T.primary)}>Change price</button>
+                      <button onClick={()=>toggleStock(o)} style={poolSmallBtn(T.surface,T.textMid)}>{o.in_stock?"Mark out of stock":"Mark in stock"}</button>
+                      <button onClick={()=>remove(o)} style={poolSmallBtn(T.coralSoft,T.coral)}>Delete</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </>
+          )
+        )}
+      </div>
+      {postOpen && <BalePostSheet cats={cats} kioskName={kioskName} phone={phone} showToast={showToast}
+        onClose={()=>setPostOpen(false)} onDone={()=>{ setPostOpen(false); load(); }} />}
+      {reportFor && <BaleReportSheet offer={reportFor} phone={phone} showToast={showToast}
+        onClose={()=>setReportFor(null)} onDone={()=>{ setReportFor(null); load(); }} />}
     </div>
   );
 }
