@@ -8446,8 +8446,10 @@ function PoolNewSheet({ cats, startCat, startTitle, defaultName, phone, onClose,
     if(error || !data) { setBusy(false); setMsg(poolErr(error)); return; }
     const pr = await sb.from("pool_pay").insert({ pool_id:data.id, method:pf.method, number:pf.number.trim(), account_ref:pf.ref.trim()||null, account_name:pf.name.trim(), instructions:pf.note.trim()||null });
     setBusy(false);
+    // tell the traders who asked for this bale (the server checks you own the pool and only sends once)
+    try { fetch("/api/notify-message", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify({ token:getLoginToken(), action:"pool_opened", pool_id:data.id }) }).catch(()=>{}); } catch(e) {}
     if(pr.error) { showToast("Pool created, but payment details failed. Open the pool and add them.","error"); onDone(); return; }
-    showToast("Pool created ✅");
+    showToast("Pool created ✅ Traders who asked for this bale are being told.");
     onDone();
   }
   return (
