@@ -1,6 +1,10 @@
 // api/delete-account.js
 // Deletes the logged-in person's account and data. Needs a valid login token (their own) and confirm:"DELETE".
 // Safe to run again if a step failed: every step only touches what is left.
+// Mtumba Pool / Bale Prices: requests, prices and reports are deleted; memberships with a recorded payment are
+// kept without the phone number (the organizer's money records need them); pools the person organized are
+// cancelled (if still open) and kept without the phone number. A pool that is collecting money or has ordered
+// bales blocks deletion until the organizer finishes or cancels it.
 import { checkLoginToken } from "./_login-token.js";
 
 const SUPABASE_URL = process.env.SUPABASE_URL || "https://dalaawxoiecrmfwxwrdn.supabase.co";
@@ -55,6 +59,17 @@ export default async function handler(req, res) {
       return res.status(409).json({ success: false, error: "You still have active tenants in Rent Tracker. Move them out (end their tenancies) first, then delete your account." });
     }
 
+    // 1b. An organizer with a Mtumba pool in progress must finish or cancel it first (traders may have paid)
+    let busyPool = [];
+    try { busyPool = await sel(`pools?${IN("organizer_phone")}&status=in.(collecting,ordered)&select=id&limit=1`); }
+    catch (e) { if (!/\b404\b/.test(e.message)) throw e; }
+    if (busyPool.length) {
+      return res.status(409).json({ success: false, error: "You still have a Mtumba pool in progress. Mark it completed or cancel it (and refund anyone who paid) first, then delete your account." });
+    }
+    let myPoolIds = [];
+    try { myPoolIds = (await sel(`pools?${IN("organizer_phone")}&select=id`)).map((r) => r.id).filter(Boolean); }
+    catch (e) { if (!/\b404\b/.test(e.message)) throw e; }
+
     // 2. Collect photo files (before the rows are deleted)
     const files = new Set();
     const scan = (rows) => {
@@ -68,6 +83,14 @@ export default async function handler(req, res) {
 
     const failed = [];
     const step = async (name, fn) => { try { await fn(); } catch (e) { failed.push(name); console.error("delete-account step failed:", name, e.message); } };
+    // Like step(), but a missing table (404) is skipped, so an older database never blocks account deletion
+    const stepOpt = async (name, fn) => {
+      try { await fn(); }
+      catch (e) {
+        if (/\b404\b/.test(e.message)) { console.log("delete-account: skipped, table missing:", name); return; }
+        failed.push(name); console.error("delete-account step failed:", name, e.message);
+      }
+    };
     const del = (t, col) => step(`delete ${t}`, () => mutate("DELETE", `${t}?${IN(col)}`));
     const anon = (t, col, val = "deleted") => step(`anonymize ${t}.${col}`, () => mutate("PATCH", `${t}?${IN(col)}`, { [col]: val }));
 
@@ -94,6 +117,13 @@ export default async function handler(req, res) {
       del("request_replies", "seller_phone"), del("listing_reports", "reporter_phone"), del("listing_unlocks", "tenant_phone"),
       del("market_members", "phone"), del("market_notice_reports", "reporter_phone"), del("market_notices", "phone"),
       del("market_spaces", "phone"), del("nitume_guide_markets", "phone"), del("notifications", "recipient_phone"),
+      // Mtumba Pool and Bale Prices
+      stepOpt("delete pool_wants", () => mutate("DELETE", `pool_wants?${IN("member_phone")}`)),
+      stepOpt("delete bale_offer_reports", () => mutate("DELETE", `bale_offer_reports?${IN("reporter_phone")}`)),
+      stepOpt("delete bale_offers", () => mutate("DELETE", `bale_offers?${IN("seller_phone")}`)),
+      stepOpt("delete pool_organizers", () => mutate("DELETE", `pool_organizers?phone=eq.${d9}`)),
+      stepOpt("delete unpaid pool memberships", () => mutate("DELETE", `pool_members?${IN("member_phone")}&status=in.(joined,disputed,cancelled,refunded)`)),
+      stepOpt("anonymize paid pool memberships", () => mutate("PATCH", `pool_members?${IN("member_phone")}&status=in.(paid_submitted,paid,collected)`, { member_phone: "deleted", member_name: "Deleted user" })),
       del("place_reports", "reporter_phone"), del("push_subscriptions", "phone"), del("blocked_users", "blocker_phone"), del("blocked_users", "blocked_phone"), del("otp_codes", "phone"),
     ]);
     // other people's replies to my requests must go before the requests themselves
@@ -103,6 +133,15 @@ export default async function handler(req, res) {
       for (let i = 0; i < ids.length; i += 50) {
         await mutate("DELETE", `request_replies?request_id=in.(${ids.slice(i, i + 50).map(encodeURIComponent).join(",")})`);
       }
+    });
+    // pools I organized: cancel the open ones, drop my payment details, keep the rows without my phone
+    await stepOpt("close and anonymize my pools", async () => {
+      if (!myPoolIds.length) return;
+      await mutate("PATCH", `pools?${IN("organizer_phone")}&status=eq.open`, { status: "cancelled" });
+      for (let i = 0; i < myPoolIds.length; i += 50) {
+        await mutate("DELETE", `pool_pay?pool_id=in.(${myPoolIds.slice(i, i + 50).map(encodeURIComponent).join(",")})`);
+      }
+      await mutate("PATCH", `pools?${IN("organizer_phone")}`, { organizer_phone: "deleted", organizer_name: "Deleted organizer" });
     });
     await Promise.all([
       del("kiosks", "phone"), del("statuses", "seller_phone"), del("requests", "buyer_phone"),
