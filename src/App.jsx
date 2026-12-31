@@ -8183,6 +8183,35 @@ function poolPayLine(p) {
   if(p.method==="send") return "Send money to "+p.number;
   return "Bank: "+p.number;
 }
+// Organizer downloads: a CSV file that opens in Excel or Google Sheets
+const poolCsvCell = (v)=>{ let t=String(v??""); if(/^\s*[=+\-@]/.test(t)) t="'"+t; return '"'+t.replace(/"/g,'""')+'"'; };
+const poolPhone = (p)=>{ const d=poolD9(p); return d.length===9 ? `0${d.slice(0,3)} ${d.slice(3,6)} ${d.slice(6)}` : ""; };
+const poolDate = (iso)=>iso ? new Date(iso).toLocaleDateString("en-KE",{ day:"numeric",month:"short",year:"numeric" }) : "";
+const POOL_ORDER_HEAD = ["Pool","Category","Pool status","Trader","Phone","Bales","Market","Stage","Details","Order status","Amount due (KSh)","Trader says paid (KSh)","M-Pesa code","Joined on"];
+const poolOrderRows = (pool, cat, list)=>list.map(m=>[
+  pool.title, cat?cat.name:"", (POOL_ST[pool.status]||{}).l, m.member_name, poolPhone(m.member_phone), m.qty,
+  m.market_text, m.stage, m.specs, (POOL_MEM_ST[m.status]||{}).l, m.status==="cancelled"?0:m.qty*pool.price_per_bale,
+  m.paid_amount, m.mpesa_code, poolDate(m.created_at)
+]);
+async function poolDownload(filename, rows, showToast) {
+  const csv = "\uFEFF"+rows.map(r=>r.map(poolCsvCell).join(",")).join("\r\n");
+  const name = filename.replace(/[^a-z0-9]+/gi,"-").replace(/^-+|-+$/g,"").toLowerCase()+"-"+new Date().toISOString().slice(0,10)+".csv";
+  try {
+    const file = new File([csv], name, { type:"text/csv" });
+    if(navigator.canShare && navigator.canShare({ files:[file] })) {
+      await navigator.share({ files:[file], title:name });
+      return;
+    }
+  } catch(e) { if(e && e.name==="AbortError") return; }
+  try {
+    const url = URL.createObjectURL(new Blob([csv], { type:"text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url), 30000);
+    showToast("Downloaded ✅ Check your Downloads folder");
+  } catch(e) { showToast("Could not download on this phone","error"); }
+}
+
 function PoolChip({ st }) {
   return <span style={{ background:st.bg,color:st.c,fontSize:10,fontWeight:700,padding:"3px 9px",borderRadius:20,whiteSpace:"nowrap" }}>{st.l}</span>;
 }
@@ -8556,6 +8585,13 @@ function PoolManageSheet({ pool, cat, members, phone, name, onChat, onClose, rel
     try { navigator.clipboard.writeText(txt); showToast("Order list copied"); } catch(e) { showToast("Could not copy","error"); }
   }
   const act = (bg,c)=>poolSmallBtn(bg,c);
+  const unpaid = live.filter(m=>m.status==="joined");
+  async function remindUnpaid() {
+    const ok = await askConfirm(`Send a payment reminder to ${unpaid.length} trader${unpaid.length===1?"":"s"}?`, { okLabel:"Send" });
+    if(!ok) return;
+    unpaid.forEach(m=>poolNotify(m.member_phone, pool.organizer_name, `⏰ Reminder: payment for "${pool.title}" is due. Open Mtumba Pool → My orders to pay.`));
+    showToast("Reminders sent");
+  }
   return (
     <PoolSheetShell title={pool.title} onClose={onClose}>
       <div style={{ display:"flex",gap:8,alignItems:"center",marginBottom:10 }}>
@@ -8610,6 +8646,12 @@ function PoolManageSheet({ pool, cat, members, phone, name, onChat, onClose, rel
         return <div style={{ fontSize:12,color:T.textMid,marginBottom:10,lineHeight:1.6 }}>By market: {Object.keys(by).map(k=>`${k} (${by[k]})`).join(" · ")}</div>; })()}
       <div style={{ fontWeight:800,fontSize:14,color:T.text,marginBottom:8 }}>Members ({live.length})</div>
       {live.length===0 && <div style={{ fontSize:13,color:T.textMuted,marginBottom:10 }}>Nobody has joined yet.</div>}
+      {members.length>0 && (
+        <div style={{ display:"flex",gap:6,flexWrap:"wrap",marginBottom:10 }}>
+          <button onClick={()=>poolDownload(pool.title, [POOL_ORDER_HEAD, ...poolOrderRows(pool,cat,members)], showToast)} style={act(T.primarySoft,T.primary)}>⬇️ Download this pool</button>
+          {pool.status==="collecting" && unpaid.length>0 && <button onClick={remindUnpaid} style={act(T.primarySoft,T.primary)}>⏰ Remind unpaid ({unpaid.length})</button>}
+        </div>
+      )}
       {live.map(m=>{
         const ms = POOL_MEM_ST[m.status]||POOL_MEM_ST.joined;
         const due = m.qty*pool.price_per_bale;
@@ -8710,7 +8752,7 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
     const [c,p,m,o,w] = await Promise.all([
       sb.from("bale_categories").select("id,name,grp,synonyms").order("sort"),
       sb.from("pools").select("*").order("created_at",{ ascending:false }).limit(200),
-      sb.from("pool_members").select("*").order("created_at",{ ascending:false }).limit(400),
+      sb.from("pool_members").select("*").order("created_at",{ ascending:false }).limit(1000),
       sb.from("pool_organizers").select("phone,display_name").limit(1),
       sb.from("pool_wants").select("id,category_id,item_text,qty,market_text,created_at").order("created_at",{ ascending:false }),
     ]);
@@ -8758,6 +8800,17 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
   const tabs = [["browse","Pools"],["mine","My orders"+(mineCount?` (${mineCount})`:"")]];
   if(isOrg) tabs.push(["org","Organizer"]);
   const mgPool = managePool ? poolById[managePool] : null;
+  const demandSorted = [...demand].sort((a,b)=>b.bales-a.bales);
+  const demandName = (d)=>d.category_id ? ((catById[d.category_id]||{}).name||"Category") : d.item_text;
+  const myOrders = members.filter(m=>poolById[m.pool_id] && poolD9(poolById[m.pool_id].organizer_phone)===me);
+  function downloadAll() {
+    const rows = [];
+    if(demandSorted.length) rows.push(["BALE REQUESTS (waiting for a pool)"], ["Bale","Traders","Bales","Main market"],
+      ...demandSorted.map(d=>[demandName(d), d.people, d.bales, d.top_market]));
+    if(myOrders.length) rows.push([], ["ORDERS IN YOUR POOLS"], POOL_ORDER_HEAD,
+      ...myOrders.flatMap(m=>poolOrderRows(poolById[m.pool_id], catById[poolById[m.pool_id].category_id], [m])));
+    poolDownload("mtumba-pool-requests", rows, showToast);
+  }
 
   return (
     <div>
@@ -8841,10 +8894,13 @@ function MtumbaPoolScreen({ phone, userName, showToast, onBack, onChat }) {
         ) : (
           <>
             <Btn onClick={()=>setNewPool({ cat:"" })} style={{ marginBottom:14 }}>+ New pool</Btn>
+            {(demand.length>0 || myOrders.length>0) && (
+              <button onClick={downloadAll} style={{ ...poolSmallBtn(T.primarySoft,T.primary),width:"100%",padding:"11px 12px",marginBottom:14 }}>⬇️ Download all requests and orders</button>
+            )}
             {demand.length>0 && (
               <div style={{ marginBottom:16 }}>
-                <div style={{ fontWeight:800,fontSize:14,color:T.text,marginBottom:8 }}>What traders are asking for</div>
-                {[...demand].sort((a,b)=>b.bales-a.bales).map(d=>(
+                <div style={{ fontWeight:800,fontSize:14,color:T.text,marginBottom:8 }}>What traders are asking for ({demandSorted.reduce((s,d)=>s+Number(d.bales),0)} bales)</div>
+                {demandSorted.map(d=>(
                   <div key={d.category_id||("t:"+d.item_text)} style={{ display:"flex",alignItems:"center",gap:8,background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:"10px 12px",marginBottom:6 }}>
                     <div style={{ flex:1,minWidth:0 }}>
                       <div style={{ fontSize:13,fontWeight:700,color:T.text }}>{d.category_id ? ((catById[d.category_id]||{}).name||"Category") : d.item_text}</div>
