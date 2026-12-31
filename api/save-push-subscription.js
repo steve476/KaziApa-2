@@ -3,12 +3,20 @@
 // Stores the push subscription (endpoint + encryption keys) against the
 // user's phone number so notify-message.js can target it later.
 
+// Needs the login token. The phone number comes from the token, never from the request,
+// so nobody can attach their own device to another person's number.
+
+import { checkLoginToken } from "./_login-token.js";
+
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
 
-  const { phone, subscription } = req.body;
-  if (!phone || !subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
-    return res.status(400).json({ error: "phone and a full subscription object are required" });
+  const { token, subscription } = req.body || {};
+  const claims = checkLoginToken(token);
+  if (!claims) return res.status(401).json({ success: false, error: "Please log in again." });
+  const phone = claims.phone;
+  if (!subscription?.endpoint || !/^https:\/\//.test(String(subscription.endpoint)) || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
+    return res.status(400).json({ error: "A full subscription object is required" });
   }
 
   // Same rules as notify-message.js
@@ -48,11 +56,13 @@ export default async function handler(req, res) {
 
     if (!upsertRes.ok) {
       const err = await upsertRes.text();
-      return res.status(500).json({ success: false, error: "Failed to save subscription", details: err });
+      console.error("save-push-subscription:", err);
+      return res.status(500).json({ success: false, error: "Failed to save subscription" });
     }
 
     return res.status(200).json({ success: true });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    console.error("save-push-subscription:", err.message);
+    return res.status(500).json({ success: false, error: "Failed to save subscription" });
   }
 }
