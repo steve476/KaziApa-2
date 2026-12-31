@@ -1502,7 +1502,7 @@ export default function KaziApa() {
         await fetch("/api/save-push-subscription", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ phone, subscription: sub.toJSON() }),
+          body: JSON.stringify({ token:getLoginToken(), subscription: sub.toJSON() }),
         }).catch(()=>{});
       } catch(err) {
         // Notification permission dismissed, unsupported browser, etc. — SMS
