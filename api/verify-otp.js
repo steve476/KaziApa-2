@@ -49,37 +49,27 @@ export default async function handler(req, res) {
   const isReviewer = fp === "+254700000000";
 
   try {
-    // Latest code for this number
-    const response = await db(`otp_codes?phone=eq.${enc(fp)}&order=created_at.desc&limit=1&select=*`);
-    const data = response.ok ? await response.json() : [];
+    // The database counts the attempt and hands back the code in one locked step,
+    // so many guesses sent at the same moment cannot slip past the limit.
+    const response = await db("rpc/otp_take_attempt", { method: "POST", body: JSON.stringify({ p_phone: fp }) });
+    if (!response.ok) {
+      console.error("verify-otp: otp_take_attempt failed:", response.status, await response.text().catch(() => ""));
+      return res.status(500).json({ success: false, error: "Something went wrong. Please try again." });
+    }
+    const data = await response.json();
     if (!Array.isArray(data) || data.length === 0) {
       return res.status(400).json({ success: false, error: "No OTP found. Request a new code." });
     }
     const record = data[0];
-
-    if (new Date() > new Date(record.expires_at)) {
+    if (new Date() > new Date(record.expires)) {
       return res.status(400).json({ success: false, error: "Code expired. Request a new one." });
     }
 
-    // Too many wrong guesses on this code? (needs the "attempts" column; skipped if it isn't added yet)
-    const attempts = typeof record.attempts === "number" ? record.attempts : null;
-    if (!isReviewer && attempts !== null && attempts >= MAX_ATTEMPTS) {
-      await db(`otp_codes?phone=eq.${enc(fp)}`, { method: "DELETE" }).catch(() => {});
-      return res.status(429).json({ success: false, error: "Too many wrong attempts. Request a new code." });
-    }
-
-    if (!sameCode(record.otp, code)) {
-      if (!isReviewer && attempts !== null) {
-        const next = attempts + 1;
-        if (next >= MAX_ATTEMPTS) {
-          await db(`otp_codes?phone=eq.${enc(fp)}`, { method: "DELETE" }).catch(() => {});
-          return res.status(429).json({ success: false, error: "Too many wrong attempts. Request a new code." });
-        }
-        await db(`otp_codes?phone=eq.${enc(fp)}&otp=eq.${enc(record.otp)}`, {
-          method: "PATCH",
-          body: JSON.stringify({ attempts: next }),
-        }).catch(() => {});
-      }
+    // Used-up codes are kept, not deleted, so the hourly SMS limit in send-otp still counts them.
+    const tooMany = { success: false, error: "Too many wrong attempts. Request a new code." };
+    if (!isReviewer && record.tries > MAX_ATTEMPTS) return res.status(429).json(tooMany);
+    if (!sameCode(record.code, code)) {
+      if (!isReviewer && record.tries >= MAX_ATTEMPTS) return res.status(429).json(tooMany);
       return res.status(400).json({ success: false, error: "Wrong code. Try again." });
     }
 
