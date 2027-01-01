@@ -2000,11 +2000,11 @@ export default function KaziApa() {
       const res = await fetch("/api/initiate-purchase", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone, userId: phone, type, tier }),
+        body: JSON.stringify({ token:getLoginToken(), userId: phone, type, tier }),
       });
       const data = await res.json();
       if (!data.success) {
-        showToast("Couldn't start payment. Try again.", "error");
+        showToast(data.error || "Couldn't start payment. Try again.","error");
         setUpgrading(false);
         return;
       }
@@ -2050,11 +2050,11 @@ export default function KaziApa() {
       const res = await fetch("/api/initiate-purchase", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone, userId: phone, type: "boost", tier, listingId: activeListing.id }),
+        body: JSON.stringify({ token:getLoginToken(), userId: phone, type: "boost", tier, listingId: activeListing.id }),
       });
       const data = await res.json();
       if (!data.success) {
-        showToast("Couldn't start payment. Try again.", "error");
+        showToast(data.error || "Couldn't start payment. Try again.","error");
         setBoosting(false);
         return;
       }
@@ -3709,10 +3709,10 @@ function HousingScreen({ lang, town, showToast, onBack, userName, phone, onOpenR
       const res = await fetch("/api/initiate-purchase", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone, userId:phone, type:"contact_unlock", tier:"standard", listingId:selected.id }),
+        body: JSON.stringify({ token:getLoginToken(), userId:phone, type:"contact_unlock", tier:"standard", listingId:selected.id }),
       });
       const data = await res.json();
-      if (!data.success) { showToast("Couldn't start payment. Try again.","error"); setUnlocking(false); return; }
+      if (!data.success) { showToast(data.error || "Couldn't start payment. Try again.","error"); setUnlocking(false); return; }
       let attempts = 0;
       const poll = setInterval(async ()=>{
         attempts++;
@@ -6102,10 +6102,10 @@ function LandlordRentView({ phone, landlordPhone, teamRole, userName, showToast,
     try {
       const res = await fetch("/api/initiate-purchase", {
         method:"POST", headers:{ "Content-Type":"application/json" },
-        body: JSON.stringify({ phone, userId:phone, type:"rent_pro", tier }),
+        body: JSON.stringify({ token:getLoginToken(), userId:phone, type:"rent_pro", tier }),
       });
       const data = await res.json();
-      if (!data.success) { showToast("Couldn't start payment. Try again.", "error"); setUpgrading(false); return; }
+      if (!data.success) { showToast(data.error || "Couldn't start payment. Try again.","error"); setUpgrading(false); return; }
       let attempts = 0;
       const poll = setInterval(async ()=>{
         attempts++;
@@ -7709,10 +7709,10 @@ function NitumeScreen({ town, showToast, onBack, userName, phone }) {
     try {
       const res = await fetch("/api/initiate-purchase", {
         method:"POST", headers:{ "Content-Type":"application/json" },
-        body: JSON.stringify({ phone, userId:phone, type:"nitume_unlock", tier:"standard", listingId:newReq.id }),
+        body: JSON.stringify({ token:getLoginToken(), userId:phone, type:"nitume_unlock", tier:"standard", listingId:newReq.id }),
       });
       const data = await res.json();
-      if(!data.success) { showToast("Couldn't start payment. Try again.","error"); setPosting(false); return; }
+      if(!data.success) { showToast(data.error || "Couldn't start payment. Try again.","error"); setPosting(false); return; }
       let attempts=0;
       const poll = setInterval(async ()=>{
         attempts++;
@@ -7740,10 +7740,10 @@ function NitumeScreen({ town, showToast, onBack, userName, phone }) {
     try {
       const res = await fetch("/api/initiate-purchase", {
         method:"POST", headers:{ "Content-Type":"application/json" },
-        body: JSON.stringify({ phone, userId:phone, type:"nitume_unlock", tier:"standard", listingId:req.id }),
+        body: JSON.stringify({ token:getLoginToken(), userId:phone, type:"nitume_unlock", tier:"standard", listingId:req.id }),
       });
       const data = await res.json();
-      if(!data.success) { showToast("Couldn't start payment. Try again.","error"); setAccepting(false); return; }
+      if(!data.success) { showToast(data.error || "Couldn't start payment. Try again.","error"); setAccepting(false); return; }
       let attempts=0;
       const poll = setInterval(async ()=>{
         attempts++;
