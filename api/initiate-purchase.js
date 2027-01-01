@@ -1,3 +1,4 @@
+import { checkLoginToken } from "./_login-token.js";
 // api/initiate-purchase.js
 // Single endpoint for every paid feature. Call with:
 // { phone, userId, type, tier, listingId? }
@@ -73,15 +74,25 @@ function getTimestamp() {
 const DB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
 const DB_AUTH = String(DB_KEY || "").startsWith("sb_") ? {} : { Authorization: `Bearer ${DB_KEY}` };
 
+const d9 = (p) => String(p || "").replace(/\D/g, "").slice(-9);
+const DOUBLE_TAP_SECONDS = 30;
+
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
 
-  const { phone, userId, type, tier, listingId } = req.body;
+  // The login token decides who is paying: the M-Pesa prompt only ever goes to the caller's own number.
+  const { token, userId, type, tier, listingId } = req.body || {};
+  const claims = checkLoginToken(token);
+  if (!claims) return res.status(401).json({ success: false, error: "Please log in again, then try again." });
+  const phone = String(claims.phone);
 
-  if (!phone || !userId || !type || !tier) {
-    return res.status(400).json({ error: "phone, userId, type, and tier are required" });
+  if (!userId || !type || !tier) {
+    return res.status(400).json({ error: "userId, type, and tier are required" });
   }
 
+  if (d9(userId) !== d9(phone)) {
+    return res.status(403).json({ success: false, error: "You can only buy for your own account." });
+  }
   const priceEntry = PRICING[type]?.[tier];
   if (!priceEntry) {
     return res.status(400).json({ error: "Unknown type or tier" });
@@ -101,6 +112,16 @@ export default async function handler(req, res) {
   const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString("base64");
 
   try {
+    // A second tap must not send a second prompt. Cancelled or failed prompts are marked "failed", so retrying those is not blocked.
+    const since = new Date(Date.now() - DOUBLE_TAP_SECONDS * 1000).toISOString();
+    const recent = await fetch(
+      `${process.env.SUPABASE_URL || "https://dalaawxoiecrmfwxwrdn.supabase.co"}/rest/v1/purchases?user_id=eq.${encodeURIComponent(userId)}&status=eq.pending&created_at=gte.${encodeURIComponent(since)}&select=checkout_request_id&limit=1`,
+      { headers: { apikey: DB_KEY, ...DB_AUTH } }
+    );
+    if (recent.ok && (await recent.json()).length) {
+      return res.status(429).json({ success: false, error: "A payment prompt was just sent. Check your phone, or wait 30 seconds." });
+    }
+
     const accessToken = await getAccessToken();
 
     const stkRes = await fetch(`${BASE_URL}/mpesa/stkpush/v1/processrequest`, {
@@ -127,7 +148,8 @@ export default async function handler(req, res) {
     const stkData = await stkRes.json();
 
     if (stkData.ResponseCode !== "0") {
-      return res.status(400).json({ success: false, error: stkData });
+      console.error("initiate-purchase: STK refused:", JSON.stringify(stkData));
+      return res.status(400).json({ success: false, error: "M-Pesa could not send the prompt. Please try again." });
     }
 
     // Record the pending purchase so the callback knows what to activate later.
@@ -157,7 +179,7 @@ export default async function handler(req, res) {
     if (!saveRes.ok) {
       const err = await saveRes.text();
       console.error("PURCHASES INSERT FAILED:", saveRes.status, err);
-      return res.status(500).json({ success: false, error: "Failed to save purchase record", details: err });
+      return res.status(500).json({ success: false, error: "Failed to save purchase record" });
     }
 
     return res.status(200).json({
@@ -167,6 +189,6 @@ export default async function handler(req, res) {
     });
   } catch (err) {
     console.error("INITIATE-PURCHASE CRASHED:", err.message, err.stack);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: "Could not start the payment. Please try again." });
   }
 }
