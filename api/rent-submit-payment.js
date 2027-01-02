@@ -82,6 +82,12 @@ export default async function handler(req, res) {
     const landlordPhone = tenancy.landlord_phone;
     const tenantPhone = tenancy.tenant_phone;
 
+    // A screenshot must be a private file inside this tenancy's own folder
+    const shotFolder = `private:${String(landlordPhone || "").replace(/\D/g, "")}/payments/${tenancy.id}/`;
+    if (screenshotUrl && (!String(screenshotUrl).startsWith(shotFolder) || String(screenshotUrl).includes(".."))) {
+      return res.status(400).json({ error: "Please close and reopen KaziApa, then attach the screenshot again." });
+    }
+
     if (cleanCode) {
       // The unique index on rt_ledger.mpesa_code is the real guard against
       // reuse — but check first here too, so we can return a clear message
