@@ -169,6 +169,18 @@ const DELIVERY_ZONES = [
 ];
 
 // ─── HELPERS ─────────────────────────────────────────────────────────────────
+// Payment screenshots are private: they open through a link that works for 10 minutes
+function RentShot({ url, style }) {
+  const [src,setSrc] = useState("");
+  useEffect(()=>{
+    let live = true;
+    const u = String(url||"");
+    if(!u.startsWith("private:")) { setSrc(u); return; }
+    sb.storage.from("rent-docs").createSignedUrl(u.slice(8), 600).then(({ data })=>{ if(live) setSrc(data?.signedUrl||""); });
+    return ()=>{ live = false; };
+  },[url]);
+  return src ? <img src={src} alt="Payment screenshot" style={style} /> : null;
+}
 function Stars({ rating,size=11 }) {
   return <span style={{ color:T.accent,fontSize:size }}>{"★".repeat(Math.floor(rating||0))}{"☆".repeat(5-Math.floor(rating||0))}<span style={{ color:T.textMuted,marginLeft:3 }}>{rating||"New"}</span></span>;
 }
@@ -6548,7 +6560,7 @@ function LandlordRentView({ phone, landlordPhone, teamRole, userName, showToast,
                   <Pill color={entry.status==="confirmed"?T.success:entry.status==="disputed"?T.coral:T.accentDark} bg={entry.status==="confirmed"?T.successSoft:entry.status==="disputed"?T.coralSoft:T.accentSoft}>{entry.status}</Pill>
                 </div>
                 <div style={{ fontSize:12, color:T.textMuted, marginTop:4 }}>{rtEntryDetail(entry)} · {new Date(entry.submitted_at).toLocaleDateString()}</div>
-                {entry.screenshot_url && <img src={entry.screenshot_url} style={{ width:"100%", maxWidth:200, borderRadius:8, marginTop:8 }} />}
+                {entry.screenshot_url && <RentShot url={entry.screenshot_url} style={{ width:"100%", maxWidth:200, borderRadius:8, marginTop:8 }} />}
                 {entry.status === "pending" && can.payments && (
                   <div style={{ display:"flex", gap:8, marginTop:10 }}>
                     <button onClick={()=>respondToPayment(entry,"confirm")} style={{ flex:1, padding:"8px 0", background:T.success, color:"#fff", border:"none", borderRadius:8, fontSize:12, fontWeight:800, cursor:"pointer" }}>✓ Confirm</button>
@@ -6618,7 +6630,7 @@ function LandlordRentView({ phone, landlordPhone, teamRole, userName, showToast,
             <div style={{ fontWeight:700, color:T.text }}>Ksh {entry.amount} <span style={{ fontWeight:500, fontSize:11, color:T.textMuted }}>· {rtEntryLabel(entry)}</span></div>
             <div style={{ fontSize:12, color:T.textMuted, marginTop:2 }}>From {entry.tenant_phone} · {rtEntryDetail(entry)}</div>
             <div style={{ fontSize:11, color:T.textMuted, marginTop:2 }}>{entry.payment_date ? `Paid ${entry.payment_date} · ` : ""}Submitted {new Date(entry.submitted_at).toLocaleString()}</div>
-            {entry.screenshot_url && <img src={entry.screenshot_url} style={{ width:"100%", maxWidth:200, borderRadius:8, marginTop:8 }} />}
+            {entry.screenshot_url && <RentShot url={entry.screenshot_url} style={{ width:"100%", maxWidth:200, borderRadius:8, marginTop:8 }} />}
             <div style={{ display:"flex", gap:8, marginTop:10 }}>
               <button onClick={()=>respondToPayment(entry,"confirm")} style={{ flex:1, padding:"8px 0", background:T.success, color:"#fff", border:"none", borderRadius:8, fontSize:12, fontWeight:800, cursor:"pointer" }}>✓ Confirm</button>
               <button onClick={()=>respondToPayment(entry,"dispute")} style={{ flex:1, padding:"8px 0", background:T.coral, color:"#fff", border:"none", borderRadius:8, fontSize:12, fontWeight:800, cursor:"pointer" }}>✕ Dispute</button>
@@ -7169,6 +7181,21 @@ function TenantRentView({ phone, userName, showToast }) {
     setUploading(false);
   }
 
+  async function uploadPaymentShot(file) {
+    setUploading(true);
+    try {
+      const compressed = await compressImage(file);
+      // Private folder: <landlord digits>/payments/<tenancy id>/
+      const name = `${String(active.landlord_phone||"").replace(/\D/g,"")}/payments/${active.id}/shot-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`;
+      const { error } = await sb.storage.from("rent-docs").upload(name, compressed, { contentType:"image/jpeg" });
+      if (error) showToast("Upload failed. Try again.", "error");
+      else setScreenshot("private:" + name);
+    } catch(err) {
+      showToast("Upload failed. Try again.", "error");
+    }
+    setUploading(false);
+  }
+
   async function submitPayment() {
     if (!amount) { showToast("Enter the amount you paid", "error"); return; }
     if (payMethod === "mpesa" && !mpesaCode.trim()) { showToast("M-Pesa transaction code is required", "error"); return; }
@@ -7384,15 +7411,15 @@ function TenantRentView({ phone, userName, showToast }) {
               <div style={{ display:"flex", gap:8, marginBottom:6 }}>
                 <label style={{ flex:1, textAlign:"center", padding:"8px 0", background:T.surface, border:`1px solid ${T.border}`, borderRadius:9, fontSize:12, fontWeight:700, color:T.text, cursor:"pointer" }}>
                   📸 Take Photo
-                  <input type="file" accept="image/*" capture="environment" onChange={e=>e.target.files[0] && uploadShot(e.target.files[0], setScreenshot)} style={{ display:"none" }} />
+                  <input type="file" accept="image/*" capture="environment" onChange={e=>e.target.files[0] && uploadPaymentShot(e.target.files[0])} style={{ display:"none" }} />
                 </label>
                 <label style={{ flex:1, textAlign:"center", padding:"8px 0", background:T.surface, border:`1px solid ${T.border}`, borderRadius:9, fontSize:12, fontWeight:700, color:T.text, cursor:"pointer" }}>
                   🖼️ Gallery
-                  <input type="file" accept="image/*" onChange={e=>e.target.files[0] && uploadShot(e.target.files[0], setScreenshot)} style={{ display:"none" }} />
+                  <input type="file" accept="image/*" onChange={e=>e.target.files[0] && uploadPaymentShot(e.target.files[0])} style={{ display:"none" }} />
                 </label>
               </div>
               {uploading && <div style={{ fontSize:12, color:T.textMuted, marginTop:6 }}>Uploading...</div>}
-              {screenshot && <img src={screenshot} style={{ width:120, borderRadius:8, marginTop:8 }} />}
+              {screenshot && <RentShot url={screenshot} style={{ width:120, borderRadius:8, marginTop:8 }} />}
             </label>
           )}
 
